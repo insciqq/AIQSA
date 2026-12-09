@@ -150,12 +150,15 @@ async function backgroundSubagent(value: Readonly<{ chatId: string; userId: stri
     userMessageId: parent.userMessageId } });
 }
 
-/** What an admission did: committed, or the failure's class, Prisma code and the PostgreSQL code its metadata names. */
-async function admissionOutcome(admit: Promise<unknown>) {
+/**
+ * What a write did: `committed`, or its failure as one line (class, Prisma code, the PostgreSQL code its metadata
+ * names, and whether it is the follow-up ownership guard), so a failed expectation shows it whole.
+ */
+async function admissionOutcome(admit: Promise<unknown>): Promise<string> {
   return admit.then(() => "committed", (error: unknown) => {
     const failure = error as { code?: unknown; meta?: { code?: unknown }; name?: unknown };
-    return { code: failure.code, metaCode: failure.meta?.code, name: failure.name,
-      ownershipConflict: error instanceof Error && error.message.includes("workspace_followup_ownership_conflict") };
+    const guard = error instanceof Error && error.message.includes("workspace_followup_ownership_conflict");
+    return `${String(failure.name)} code=${String(failure.code)} meta=${String(failure.meta?.code)} ownership_conflict=${guard}`;
   });
 }
 
@@ -344,13 +347,13 @@ describe("Prisma Workspace operation admission", () => {
     expect(created.deferredWorkspace).toBe(true);
     // The predecessor's answer is complete: it may run beside its successor, but not with its answer reopened.
     await expect(admissionOutcome(prisma.modelRun.update({ data: { answerCompletedAt: null }, where: { id: value.previous.runId } })))
-      .resolves.toMatchObject({ ownershipConflict: true });
+      .resolves.toMatch(/ownership_conflict=true$/u);
     await value.releasePrevious();
     // Another main-agent run of the chat never executes while one waits.
     const question = await prisma.message.create({ data: { chatId: value.chatId, content: textMessageContent("Elsewhere"), role: "user" } });
     await expect(admissionOutcome(prisma.modelRun.create({ data: { chatId: value.chatId, id: randomUUID(), modelId: "fake-qsa",
       normalizedRequest: {}, provider: "fake", status: "streaming", userId: value.userId, userMessageId: question.id } })))
-      .resolves.toMatchObject({ ownershipConflict: true });
+      .resolves.toMatch(/ownership_conflict=true$/u);
   });
 
   it("refuses a waiting successor whose accepted branch changed before handoff", async () => {
