@@ -19,6 +19,15 @@ const QUALITY = 90;
 export const PROVIDER_IMAGE_MAX_SOURCE_PIXELS = 110_000_000;
 export const PROVIDER_IMAGE_MAX_PROGRESSIVE_SOURCE_PIXELS = 60_000_000;
 
+/**
+ * Reads only the header, so no pixel bound is needed here, and none may stand in for the source bound: under sharp's own
+ * default (about 268 MP) a valid 300 MP PNG failed this read like an unreadable file and went to the model as it was
+ * (verification 2026-12-09). The size it reports meets `PROVIDER_IMAGE_MAX_SOURCE_PIXELS` like any other.
+ */
+function headerOf(bytes: Buffer) {
+  return sharp(bytes, { failOn: "none", limitInputPixels: false }).metadata().catch(() => null);
+}
+
 export class ProviderImageTooLargeError extends Error {
   constructor(readonly width: number, readonly height: number) {
     super("provider_image_source_too_large");
@@ -68,7 +77,7 @@ export class ProviderImageFrameError extends Error {
  * `ProviderImageFrameError` for bytes that are no decodable GIF.
  */
 export async function gifStillFrameForProvider(bytes: Buffer, signal?: AbortSignal): Promise<FittedProviderImage> {
-  const metadata = await sharp(bytes, { failOn: "none" }).metadata().catch(() => null);
+  const metadata = await headerOf(bytes);
   if (metadata?.format !== "gif" || !metadata.width || !metadata.height) throw new ProviderImageFrameError();
   // Without `animated`, sharp reports the size of one page, which is what the decode below allocates.
   const { width, height } = metadata;
@@ -98,7 +107,7 @@ export async function gifStillFrameForProvider(bytes: Buffer, signal?: AbortSign
  * the limit cannot be resized, `ProviderImageTooLargeError` for one too large to try.
  */
 export async function fitImageForProvider(bytes: Buffer, signal?: AbortSignal): Promise<FittedProviderImage | null> {
-  const metadata = await sharp(bytes, { failOn: "none" }).metadata().catch(() => null);
+  const metadata = await headerOf(bytes);
   if (!metadata?.width || !metadata.height || !(metadata.format in ENCODED_TYPES)) return null;
   const format = metadata.format as keyof typeof ENCODED_TYPES;
   // Orientations 5 to 8 lie on their side: the sent copy is upright, so its sides swap.

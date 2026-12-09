@@ -1,9 +1,38 @@
+import { crc32, deflateSync } from "node:zlib";
 import sharp from "sharp";
 import { describe, expect, it } from "vitest";
 import { fitImageForProvider, gifStillFrameForProvider, oneResizeAtATime, PROVIDER_IMAGE_MAX_PATCHES, ProviderImageFrameError,
   ProviderImageTooLargeError, providerImageTargetSize } from "./providerImageFit";
 
 const measured = (width: number, height: number) => Math.ceil(width / 32) * Math.ceil(height / 32);
+
+/**
+ * A complete, valid one-bit grayscale PNG with grid lines every 160 pixels, written row by row like libpng would: a few
+ * hundred kilobytes however many pixels, so a test can hand the reader a source past its own pixel limit.
+ */
+function gridPng(width: number, height: number): Buffer {
+  const chunk = (type: string, data: Buffer) => {
+    const typed = Buffer.concat([Buffer.from(type, "ascii"), data]);
+    const length = Buffer.alloc(4);
+    length.writeUInt32BE(data.length);
+    const crc = Buffer.alloc(4);
+    crc.writeUInt32BE(crc32(typed) >>> 0);
+    return Buffer.concat([length, typed, crc]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header[8] = 1;
+  const stride = Math.ceil(width / 8);
+  const line = Buffer.alloc(stride + 1);
+  const pattern = Buffer.alloc(stride + 1, 0xff);
+  pattern[0] = 0;
+  for (let x = 0; x < width; x += 160) pattern[1 + (x >> 3)]! &= ~(0x80 >> (x % 8));
+  const rows = Buffer.alloc((stride + 1) * height);
+  for (let y = 0; y < height; y += 1) (y % 160 === 0 ? line : pattern).copy(rows, y * (stride + 1));
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
 const flat = (width: number, height: number) => sharp({ create: { background: "#808080", channels: 3, height, width } });
 
 describe("the size of an image sent to a model", () => {
@@ -61,6 +90,16 @@ describe("the copy of an oversized image", () => {
     const source = await flat(11_000, 10_100).jpeg({ quality: 10 }).toBuffer();
     expect(source.length).toBeLessThan(5_000_000);
     await expect(fitImageForProvider(source)).rejects.toBeInstanceOf(ProviderImageTooLargeError);
+  });
+
+  it("refuses as too large a valid source past the reader's own pixel limit, never passing it on unfitted", async () => {
+    // 300 MP: past sharp's default input limit, so a plain header read fails like an unreadable file would.
+    const source = gridPng(20_000, 15_000);
+    expect(source.length).toBeLessThan(1_000_000);
+    expect(await sharp(source, { limitInputPixels: false }).metadata()).toMatchObject({ format: "png", width: 20_000, height: 15_000 });
+    const refusal = await fitImageForProvider(source).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(ProviderImageTooLargeError);
+    expect(refusal).toMatchObject({ width: 20_000, height: 15_000 });
   });
 
   it("holds a progressive source, which buffers every scan, to a lower bound", async () => {

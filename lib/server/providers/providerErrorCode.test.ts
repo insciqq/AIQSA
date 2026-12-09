@@ -12,6 +12,7 @@ import {
   providerErrorParamOf
 } from "./providerErrorCode";
 import { createTelemetryAggregator } from "../telemetry/aggregator";
+import { projectAdminHealthIncident } from "../admin/health/service";
 import { observedFailure, observeProviderOperation, observeProviderRoundRetry } from "./providerObservability";
 import { providerResponseFailure } from "./responseFailure";
 
@@ -174,6 +175,35 @@ describe("the parameter a provider rejected", () => {
     expect(records().find((record) => record.event === "provider_operation")).not.toHaveProperty("provider_error_param");
   });
 
+  it("names it from the HTTP 400 body of every native transport whose errors carry a `param`, and of none other", async () => {
+    const reject = (detail: Record<string, unknown>) => async () => Response.json({ error: { ...detail, message: CANARY } }, { status: 400 });
+    const openAiShaped = { code: "invalid_value", param: PATH, type: "invalid_request_error" };
+    const sends: ReadonlyArray<readonly [string | undefined, () => Promise<unknown>]> = [
+      [PATH, () => createFetchOpenAIResponsesClient({ apiKey: "synthetic", fetchFn: reject(openAiShaped) }).create({})],
+      [PATH, () => createFetchDeepSeekResponsesClient({ apiKey: "synthetic", fetchFn: reject(openAiShaped) }).create({})],
+      [PATH, () => createFetchOpenAIChatCompletionClient({ bodyMissingError: "missing",
+        endpoint: "https://compatible.test/v1/chat/completions", fetchFn: reject(openAiShaped),
+        headers: { authorization: "Bearer synthetic" }, invalidJsonError: "invalid", notObjectError: "not_object",
+        providerName: "Compatible" }).createChatCompletion({})],
+      // Anthropic and Gemini error bodies name no parameter.
+      [undefined, () => createFetchAnthropicMessagesClient({ apiKey: "synthetic",
+        fetchFn: reject({ type: "invalid_request_error" }) }).createMessage({})],
+      [undefined, () => createFetchGeminiInteractionsClient({ apiKey: "synthetic",
+        fetchFn: reject({ code: 400, status: "INVALID_ARGUMENT" }) }).createInteraction({})]
+    ];
+    for (const [param, send] of sends) {
+      const records = capture();
+      const failure = await observeProviderOperation(identity, "answer", send).catch((error: unknown) => error);
+      const operation = records().find((record) => record.event === "provider_operation" && record.outcome === "failed");
+      expect(operation).toMatchObject({ httpStatus: 400 });
+      expect(operation?.provider_error_param).toBe(param);
+      // The run's own record reads the same failure (`failureCauseFields` in engine/execution.ts).
+      expect(observedFailure(failure).provider_error_param).toBe(param);
+      expect(JSON.stringify(records())).not.toContain(CANARY);
+      vi.restoreAllMocks();
+    }
+  });
+
   it("validates the field at the logging leaf and keeps it in the incident's details", () => {
     const line = (event: "run_execution" | "provider_operation", value: unknown) => JSON.parse(serializeEvent(event, {
       run_id: "run-1", stage: event === "run_execution" ? "execution" : "answer", outcome: "failed", code: "provider_request_rejected",
@@ -188,7 +218,12 @@ describe("the parameter a provider rejected", () => {
     }
     const aggregator = createTelemetryAggregator();
     aggregator.observe(line("run_execution", PATH));
-    expect(aggregator.drain().incidents).toEqual([expect.objectContaining({ event: "run_execution",
+    const incidents = aggregator.drain().incidents;
+    expect(incidents).toEqual([expect.objectContaining({ event: "run_execution",
       details: expect.objectContaining({ provider_error_code: "invalid_value", provider_error_param: PATH }) })]);
+    // What an administrator sees of it in Admin › Health and in the agent report.
+    const shown = projectAdminHealthIncident({ ...incidents[0]!, id: "incident-1" }, { connections: new Map(), models: new Map() });
+    expect(shown.details).toEqual(expect.arrayContaining([{ key: "provider_error_code", value: "invalid_value" },
+      { key: "provider_error_param", value: PATH }]));
   });
 });
