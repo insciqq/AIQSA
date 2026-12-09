@@ -873,7 +873,7 @@ describe("an earlier image fitted for the provider like an image of the current 
     const record: RunAttachmentRecord = { byteSize: body.length, checksum: null, extractedText: null, fileName: `${id}.png`, id,
       kind: "image", metadata: {}, mimeType, processingErrorCode: null, status: "ready", storageKey: `key-${id}` };
     const [sent] = await loadProviderAttachments({ repository: { loadAttachments: vi.fn(async () => [record]) },
-      storage: { getObject: vi.fn(async () => ({ body, contentType: mimeType })) } }, USER, [id],
+      storage: { getObject: vi.fn(async (storageKey: string) => ({ body, contentType: mimeType, storageKey })) } }, USER, [id],
     { capabilities: vision, limits: { maxCount: 20, maxEncodedBytes: 50_000_000, maxMaterializedBytes: 50_000_000, readConcurrency: 2 } });
     return sent!;
   }

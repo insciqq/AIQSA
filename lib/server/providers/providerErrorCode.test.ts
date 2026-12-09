@@ -158,7 +158,8 @@ describe("the parameter a provider rejected", () => {
           param: `${CANARY} not a path` } } }
       ]) })) void event;
     };
-    for (const [param, send] of [[PATH, () => rejected.create({})], ["other", failedStream]] as const) {
+    const sends: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [[PATH, () => rejected.create({})], ["other", failedStream]];
+    for (const [param, send] of sends) {
       const records = capture();
       await observeProviderOperation(identity, "answer", send).catch(() => undefined);
       expect(records()).toContainEqual(expect.objectContaining({ event: "provider_operation", outcome: "failed",
@@ -176,7 +177,8 @@ describe("the parameter a provider rejected", () => {
   it("validates the field at the logging leaf and keeps it in the incident's details", () => {
     const line = (event: "run_execution" | "provider_operation", value: unknown) => JSON.parse(serializeEvent(event, {
       run_id: "run-1", stage: event === "run_execution" ? "execution" : "answer", outcome: "failed", code: "provider_request_rejected",
-      provider_error_code: "invalid_value", provider_error_param: value
+      // A value of any type, as a caller might pass it: the leaf decides what is written.
+      provider_error_code: "invalid_value", provider_error_param: value as string | undefined
     })!) as Record<string, unknown>;
     for (const event of ["run_execution", "provider_operation"] as const) {
       expect(line(event, PATH).provider_error_param).toBe(PATH);
