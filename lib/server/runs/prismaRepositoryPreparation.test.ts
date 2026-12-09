@@ -427,6 +427,18 @@ describe("a send while the previous answer's Workspace is held in passing", () =
       operationOwner: "export:run-0:token", state: "RUNNING" } },
     "a lapsed closing operation": { reason: "workspace_busy_join_closing_lapsed", session: { ...session,
       operationExpiresAt: new Date(Date.now() - 1), operationOwner: "run:run-0", state: "RUNNING" } },
+    // An export or a closing operation over a Workspace that is busy for real: failed, being deleted, or still running a
+    // command (a run stopped while its command finishes).
+    "a failed session under a run's export": { reason: "workspace_busy_session_failed",
+      session: { ...holders["a run's export"]!.session, state: "FAILED" } },
+    "a deleting session under a run's export": { reason: "workspace_busy_session_state",
+      session: { ...holders["a run's export"]!.session, state: "DELETING" } },
+    "a closing run operation with an open execution": { openExecutions: 1, reason: "workspace_busy_open_work",
+      session: holders["a closing run operation"]!.session },
+    "a closing run operation with an unregistered command": { reason: "workspace_busy_open_work",
+      session: holders["a closing run operation"]!.session, unregisteredCommands: 1 },
+    "a run's export with an open execution": { openExecutions: 1, reason: "workspace_busy_open_work",
+      session: holders["a run's export"]!.session },
     "another session": { reason: "workspace_busy_session_mismatch", session: { ...session, sandboxName: "sandbox-2" } }
   };
 
@@ -482,6 +494,14 @@ describe("a send while the previous answer's Workspace is held in passing", () =
     expect(tx.workspaceRunBinding.create).not.toHaveBeenCalled();
     expect(tx.workspaceSession.update).not.toHaveBeenCalled();
   });
+
+  it.each(["a failed session under a run's export", "a deleting session under a run's export",
+    "a closing run operation with an open execution", "a run's export with an open execution"])(
+    "reports the real holder to a Regenerate's reservation for %s, so it never waits for it", async (holder) => {
+      const { reason, ...held } = refusals[holder]!;
+      const tx = transaction(held);
+      await expect(insertAcceptedWorkspaceRunBinding(tx as never, admission(false), ids)).rejects.toMatchObject({ code: "workspace_busy", reason });
+    });
 
   it("claims a free session at once, as an ordinary send", async () => {
     const tx = transaction({ session });

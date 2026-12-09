@@ -4899,6 +4899,29 @@ describe("interactive sends on the agent engine", () => {
     }
   });
 
+  it("leaves a wake-up behind a settled answer to its own redelivery, and waits behind an answer still running as before", async () => {
+    // A refused wake-up keeps its callbacks for the next attempt; one admitted to wait would claim them and could time out.
+    const wakeUp = { text: "[Sub-agent callback, written by the server, not by the user] researcher ended",
+      turns: [{ kind: "callback" as const, turnId: "turn-1" }] };
+    const settled = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+    const response = await sendWithWorkspace({ ...authDeps, nativeEngine: nativeEngineFake().deps, providers: { fake: createFakeProviderAdapter() },
+      repository: settled.repository, subagentWakeUp: wakeUp, workspace, workspaceFollowup: { kick: vi.fn(), findAdmission: async () => null } });
+    await response.text();
+    expect(settled.state.created).toMatchObject({ systemTurnKind: "subagent_callback" });
+    expect(settled.state.created?.workspaceFollowup).toBeUndefined();
+
+    const behind = createMemoryRepository(entitledFakeModel, [{
+      id: "previous-answer", role: "assistant", content: { blocks: [{ type: "text", text: "File saved." }] }
+    }], null, toolCallingModel);
+    behind.repository.findRecentActiveRunForChat = async () => ({ ...activeRunRecord({
+      id: "previous-run", chatId: "chat-1", assistantMessageId: "previous-answer" }), answerComplete: true });
+    const waiting = await sendWithWorkspace({ ...authDeps, nativeEngine: nativeEngineFake().deps, providers: { fake: createFakeProviderAdapter() },
+      repository: behind.repository, subagentWakeUp: wakeUp, workspace, workspaceFollowup: { kick: vi.fn(), findAdmission: async () => null } },
+    { expectedActiveLeafId: "previous-answer" });
+    await waiting.text();
+    expect(behind.state.created?.workspaceFollowup).toMatchObject({ predecessorRunId: "previous-run" });
+  });
+
   describe("a Regenerate while the previous answer's Workspace is handed over", () => {
     const regenerateRequest = () => new Request("http://app.local/api/messages/assistant-message-1/regenerate", {
       body: JSON.stringify({ modelId: "fake-qsa", provider: "fake" }), headers: { cookie: authCookie() }, method: "POST"
@@ -4946,8 +4969,35 @@ describe("interactive sends on the agent engine", () => {
         const response = await pending;
         expect([response.status, await response.json()]).toEqual([409, { error: "workspace_busy" }]);
         expect(REGENERATE_WORKSPACE_WAIT_MS).toBeLessThanOrEqual(15_000);
-        expect(attempts.at(-1)! - started).toBeLessThanOrEqual(REGENERATE_WORKSPACE_WAIT_MS);
-        expect(attempts.length).toBe(REGENERATE_WORKSPACE_WAIT_MS / REGENERATE_WORKSPACE_RETRY_MS + 1);
+        expect(attempts.at(-1)! - started).toBeLessThan(REGENERATE_WORKSPACE_WAIT_MS);
+        expect(attempts.length).toBe(REGENERATE_WORKSPACE_WAIT_MS / REGENERATE_WORKSPACE_RETRY_MS);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("starts no admission once the wait is over, even when each attempt takes time", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const started = Date.now();
+        const memory = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+        const regenerateRun = memory.repository.createRegenerationRun;
+        const attempts: number[] = [];
+        memory.repository.createRegenerationRun = vi.fn(async (input) => {
+          attempts.push(Date.now() - started);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          // The previous answer's export ends 15.1 s in.
+          if (Date.now() - started < REGENERATE_WORKSPACE_WAIT_MS + 100) {
+            throw new WorkspaceRunConflictError("workspace_busy", "workspace_busy_join_export");
+          }
+          return regenerateRun(input);
+        });
+        const pending = createRegenerateModelRunHandler({ ...authDeps, nativeEngine: nativeEngineFake().deps,
+          providers: { fake: createFakeProviderAdapter() }, repository: memory.repository })(
+          regenerateRequest(), { params: { messageId: "assistant-message-1" } });
+        await vi.advanceTimersByTimeAsync(2 * REGENERATE_WORKSPACE_WAIT_MS);
+        const response = await pending;
+        expect([response.status, await response.json()]).toEqual([409, { error: "workspace_busy" }]);
+        expect(Math.max(...attempts)).toBeLessThan(REGENERATE_WORKSPACE_WAIT_MS);
+        expect(memory.state.regenerated).toBeNull();
       } finally { vi.useRealTimers(); }
     });
 

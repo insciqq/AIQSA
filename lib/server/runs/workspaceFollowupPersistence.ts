@@ -23,8 +23,9 @@ export class WorkspaceFollowupError extends Error {
  * exported, under a live export lease or a live export operation, or its run operation is closing. A send waits for
  * them as a successor (`prepareWorkspaceFollowupAdmission`) and a Regenerate briefly on the server
  * (`lib/server/runs/handlers.ts`). Every other refusal (maintenance, Reset, continuation, idle stop, deletion, open work,
- * an active main run, a failed session) refuses the message as before, and so does a hold whose lease lapsed: its
- * takeover waits for every run of the chat, a waiting one included (`workspaceJoinRefusal`).
+ * an active main run, a failed session) refuses the message as before, and so does a hold whose lease lapsed, since its
+ * takeover waits for every run of the chat, a waiting one included (`workspaceJoinRefusal`), or a hold over a Workspace
+ * that is busy for real (`workspaceBusyForReal` in `lib/server/runs/prismaRepositoryPreparation.ts`).
  */
 export const WORKSPACE_HELD_IN_PASSING: ReadonlySet<string> = new Set([
   "workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing"

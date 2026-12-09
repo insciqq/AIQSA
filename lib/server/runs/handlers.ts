@@ -620,7 +620,8 @@ export const REGENERATE_WORKSPACE_RETRY_MS = 1_000;
 /**
  * Admits a Regenerate, trying again for a short while when the chat's Workspace is only held in passing (the previous
  * answer's files still exported, its operation closing), then refusing as before. Each attempt is its own admission
- * transaction, so the wait holds no lock; the request's end stops it.
+ * transaction, so the wait holds no lock; no attempt starts once the wait is over, the last refusal standing, and the
+ * request's end stops it.
  */
 async function admitWhileWorkspaceInPassing<T>(signal: AbortSignal, admit: () => Promise<T>): Promise<T> {
   const until = Date.now() + REGENERATE_WORKSPACE_WAIT_MS;
@@ -635,7 +636,7 @@ async function admitWhileWorkspaceInPassing<T>(signal: AbortSignal, admit: () =>
         const timer = setTimeout(done, Math.min(REGENERATE_WORKSPACE_RETRY_MS, remaining));
         signal.addEventListener("abort", done, { once: true });
       });
-      if (signal.aborted) throw error;
+      if (signal.aborted || Date.now() >= until) throw error;
     }
   }
 }
@@ -819,8 +820,10 @@ export function createSendMessageHandler(deps: RunHandlerDeps) {
     const followupSnapshot = () => ({ ...acceptedRunSnapshot(preparedData), native: nativeEntry });
     // With no answer running, the previous answer may still hand its Workspace over (its files exported, its operation
     // closing): admission then keeps the message waiting for it instead of refusing it (operator decision 2026-12-09).
+    // A wake-up is left out: refused, it keeps its callbacks for the next attempt, which a run that waits and times out
+    // would have claimed (`lib/server/runs/subagentBackground/store.ts`).
     const waitsBehind = predecessorRunId ??
-      (followsUp && !activeRun && preparedData.workspaceAdmissionPlan ? WORKSPACE_FOLLOWUP_PREVIOUS_RUN : null);
+      (followsUp && !activeRun && !wakeUp && preparedData.workspaceAdmissionPlan ? WORKSPACE_FOLLOWUP_PREVIOUS_RUN : null);
     let created: CreatedRun;
     try {
       created = await deps.repository.createRun({
