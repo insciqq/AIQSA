@@ -136,9 +136,8 @@ export async function joinWorkspaceRunOperation(
 export async function workspaceJoinRefusal(
   tx: Prisma.TransactionClient | PrismaClient, session: SessionFence & Pick<WorkspaceSession, "operationExpiresAt" | "state">
 ): Promise<string> {
-  if (!isWorkspaceRunOperation(session.operationOwner)) {
-    return session.operationOwner?.startsWith(EXPORT_OWNER_PREFIX) ? "workspace_busy_join_export" : "workspace_busy_join_not_run_operation";
-  }
+  if (session.operationOwner?.startsWith(EXPORT_OWNER_PREFIX)) return "workspace_busy_join_export";
+  if (!isWorkspaceRunOperation(session.operationOwner)) return "workspace_busy_join_not_run_operation";
   if (session.operationExpiresAt !== null) return "workspace_busy_join_closing";
   if (session.state === "DELETING" || session.state === "FAILED") return "workspace_busy_join_session_state";
   const attached = await currentWorkspaceAttachments(tx, session);
