@@ -132,13 +132,18 @@ export async function joinWorkspaceRunOperation(
  * Why `joinWorkspaceRunOperation` refused this session, as a stable log code (content-free). A run's export
  * (`export:<run>:<token>`) has its own code: it only hands the previous answer's files over, so a send waits for it,
  * while every other exclusive owner refuses (`WORKSPACE_HELD_IN_PASSING`, `lib/server/runs/workspaceFollowupPersistence.ts`).
+ * An export or a closing operation whose lease lapsed is no longer in passing: export recovery or maintenance takes it
+ * over, and only while no run of the chat waits (`workspaceActiveRunsWhere`), so it has codes of its own.
  */
 export async function workspaceJoinRefusal(
   tx: Prisma.TransactionClient | PrismaClient, session: SessionFence & Pick<WorkspaceSession, "operationExpiresAt" | "state">
 ): Promise<string> {
-  if (session.operationOwner?.startsWith(EXPORT_OWNER_PREFIX)) return "workspace_busy_join_export";
+  const lapsed = session.operationExpiresAt !== null && session.operationExpiresAt <= new Date();
+  if (session.operationOwner?.startsWith(EXPORT_OWNER_PREFIX)) {
+    return lapsed ? "workspace_busy_join_export_lapsed" : "workspace_busy_join_export";
+  }
   if (!isWorkspaceRunOperation(session.operationOwner)) return "workspace_busy_join_not_run_operation";
-  if (session.operationExpiresAt !== null) return "workspace_busy_join_closing";
+  if (session.operationExpiresAt !== null) return lapsed ? "workspace_busy_join_closing_lapsed" : "workspace_busy_join_closing";
   if (session.state === "DELETING" || session.state === "FAILED") return "workspace_busy_join_session_state";
   const attached = await currentWorkspaceAttachments(tx, session);
   return attached.length === 0 ? "workspace_busy_join_no_attachment" : "workspace_busy_join_no_active_run";

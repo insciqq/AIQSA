@@ -20,10 +20,11 @@ export class WorkspaceFollowupError extends Error {
 /**
  * Refusals of a run's Workspace reservation that only mean the chat's previous run is still handing its Workspace
  * over (operator decision 2026-12-09, after 409s for messages sent right after an answer): its files are still being
- * exported, under a live export lease or an export operation, or its run operation is closing. A send waits for them as
- * a successor (`prepareWorkspaceFollowupAdmission`) and a Regenerate briefly on the server
+ * exported, under a live export lease or a live export operation, or its run operation is closing. A send waits for
+ * them as a successor (`prepareWorkspaceFollowupAdmission`) and a Regenerate briefly on the server
  * (`lib/server/runs/handlers.ts`). Every other refusal (maintenance, Reset, continuation, idle stop, deletion, open work,
- * an active main run, a failed session) refuses the message as before.
+ * an active main run, a failed session) refuses the message as before, and so does a hold whose lease lapsed: its
+ * takeover waits for every run of the chat, a waiting one included (`workspaceJoinRefusal`).
  */
 export const WORKSPACE_HELD_IN_PASSING: ReadonlySet<string> = new Set([
   "workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing"

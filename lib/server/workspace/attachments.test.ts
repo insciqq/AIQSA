@@ -41,7 +41,15 @@ describe("why a run cannot join the chat's Workspace", () => {
     for (const owner of ["maintenance:token", "reset:token", "continuation:token", "idle:token", "delete:token", null]) {
       expect(await workspaceJoinRefusal(noAttachments, { ...session, operationOwner: owner })).toBe("workspace_busy_join_not_run_operation");
     }
-    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: new Date(), operationOwner: "run:run-0" }))
+    const live = new Date(Date.now() + 60_000);
+    const lapsed = new Date(Date.now() - 1);
+    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: live, operationOwner: "export:run-0:token" }))
+      .toBe("workspace_busy_join_export");
+    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: lapsed, operationOwner: "export:run-0:token" }))
+      .toBe("workspace_busy_join_export_lapsed");
+    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: live, operationOwner: "run:run-0" }))
       .toBe("workspace_busy_join_closing");
+    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: lapsed, operationOwner: "run:run-0" }))
+      .toBe("workspace_busy_join_closing_lapsed");
   });
 });

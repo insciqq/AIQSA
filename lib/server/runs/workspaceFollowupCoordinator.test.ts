@@ -100,7 +100,7 @@ describe("Workspace follow-up coordinator", () => {
     expect(deps.fail).toHaveBeenCalledWith(claim, expect.objectContaining({ code: "workspace_followup_interrupted" }));
   });
 
-  it.each(["workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing"])(
+  it.each(["workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing", "workspace_busy_join_closing_lapsed"])(
     "keeps a successor waiting while the previous answer's files are still handed over (%s)", async (reason) => {
       vi.useFakeTimers();
       for (const waitsForWorkspace of [false, true]) {
@@ -140,7 +140,8 @@ describe("Workspace follow-up coordinator", () => {
   });
 
   it("fails a run that waited only for the Workspace as workspace_busy when another holder takes it", async () => {
-    for (const reason of ["workspace_busy_join_not_run_operation", "workspace_busy_open_work", "workspace_busy_session_failed"]) {
+    for (const reason of ["workspace_busy_join_not_run_operation", "workspace_busy_join_export_lapsed", "workspace_busy_open_work",
+      "workspace_busy_session_failed"]) {
       const { claim, coordinator, deps, loaded } = fixture();
       vi.mocked(deps.repository.load).mockResolvedValue(workspaceOnly(loaded));
       vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", reason));

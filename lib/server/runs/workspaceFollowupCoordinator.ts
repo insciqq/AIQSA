@@ -15,11 +15,12 @@ export const WORKSPACE_FOLLOWUP_BUSY_RETRY_MS = 1_000;
 
 /**
  * Refusals of the successor's own Workspace reservation that only mean the chat's Workspace is in passing: the
- * previous answer's files are still exported, its last run is leaving (the operation closes, then settles) or has just
- * left it held (`workspaceJoinRefusal`).
+ * previous answer's files are still exported, its last run is leaving (the operation closes, then settles, a lapsed
+ * closing included as before) or has just left it held (`workspaceJoinRefusal`).
  */
 const WORKSPACE_OPERATION_IN_PASSING: ReadonlySet<string> = new Set([
-  ...WORKSPACE_HELD_IN_PASSING, "workspace_busy_join_no_active_run", "workspace_busy_join_no_attachment"
+  ...WORKSPACE_HELD_IN_PASSING, "workspace_busy_join_closing_lapsed", "workspace_busy_join_no_active_run",
+  "workspace_busy_join_no_attachment"
 ]);
 
 function workspaceBusy(error: unknown): error is WorkspaceRunConflictError {

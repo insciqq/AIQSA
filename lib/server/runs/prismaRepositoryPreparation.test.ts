@@ -422,6 +422,11 @@ describe("a send while the previous answer's Workspace is held in passing", () =
     "an unregistered command": { reason: "workspace_busy_open_work", session, unregisteredCommands: 1 },
     "an active main run": { activeMainRuns: 1, reason: "workspace_busy_main_run_active", session },
     "a failed session": { reason: "workspace_busy_session_failed", session: { ...session, state: "FAILED" } },
+    // A hold whose lease lapsed waits for its takeover, which waits for every run of the chat.
+    "a lapsed export": { reason: "workspace_busy_join_export_lapsed", session: { ...session, operationExpiresAt: new Date(Date.now() - 1),
+      operationOwner: "export:run-0:token", state: "RUNNING" } },
+    "a lapsed closing operation": { reason: "workspace_busy_join_closing_lapsed", session: { ...session,
+      operationExpiresAt: new Date(Date.now() - 1), operationOwner: "run:run-0", state: "RUNNING" } },
     "another session": { reason: "workspace_busy_session_mismatch", session: { ...session, sandboxName: "sandbox-2" } }
   };
 

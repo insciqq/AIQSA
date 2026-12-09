@@ -102,7 +102,8 @@ describe("the Workspace held in passing", () => {
     }
     for (const reason of ["workspace_busy_join_not_run_operation", "workspace_busy_open_work", "workspace_busy_main_run_active",
       "workspace_busy_session_failed", "workspace_busy_session_state", "workspace_busy_session_mismatch",
-      "workspace_busy_join_session_state", "workspace_busy_join_no_active_run", undefined]) {
+      "workspace_busy_join_session_state", "workspace_busy_join_no_active_run", "workspace_busy_join_export_lapsed",
+      "workspace_busy_join_closing_lapsed", undefined]) {
       expect(workspaceHeldInPassing(new WorkspaceRunConflictError("workspace_busy", reason))).toBe(false);
     }
     expect(workspaceHeldInPassing(new WorkspaceRunConflictError("workspace_disabled", "workspace_busy_live_export"))).toBe(false);
