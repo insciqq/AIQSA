@@ -5,6 +5,7 @@ import {
   MCP_APPROVAL_REFUSAL,
   mcpApprovalRequest,
   mcpCallNeedsApproval,
+  mcpToolMayChangeData,
   type McpApprovalAdmission,
   type McpApprovalCallKey,
   type McpApprovalRequest
@@ -60,13 +61,18 @@ export async function gateMcpGatewayCall(input: Readonly<{
   // A run admitted without the marker (a scheduled task's run, an older run) never asks.
   if (!input.admission) return "allowed";
   const { descriptor } = input.prepared;
-  if (!input.unknownAfter && !mcpCallNeedsApproval({ admission: input.admission, annotations: descriptor.annotations, serverId: input.prepared.serverId })) {
-    return "allowed";
-  }
-  if (!input.store) return "refused";
   let request = mcpApprovalRequest({ arguments: input.prepared.arguments, definitionHash: input.prepared.definitionHash,
     originalName: descriptor.name, serverId: input.prepared.serverId, serverName: descriptor.server_name,
     title: descriptor.title ?? descriptor.annotations?.title, toolName: input.toolName });
+  if (!input.unknownAfter && !mcpCallNeedsApproval({ admission: input.admission, annotations: descriptor.annotations, serverId: input.prepared.serverId })) {
+    // Standing consent: the Allow once this continuation names is used up by its call all the same, so it cannot
+    // authorize the call again once the consent is revoked (review 2026-12-09).
+    if (input.admission.approvedBy && mcpToolMayChangeData(descriptor.annotations)) {
+      await input.store?.consume(input.scope, request, input.admission.approvedBy);
+    }
+    return "allowed";
+  }
+  if (!input.store) return "refused";
   if (await input.store.consume(input.scope, request, input.admission.approvedBy ?? input.admission.guard?.approvedBy, input.unknownAfter ?? undefined)) return "allowed";
   if (input.unknownAfter) {
     await input.store.request(input.scope, { ...request, source: input.source, toolCallId: input.toolCallId,

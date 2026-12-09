@@ -5,6 +5,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../prisma";
 import { textMessageContent } from "@/lib/domain/content";
 import { RUNNER_GATEWAY_ORIGIN } from "./runnerGatewayRelay";
+import { hashCanonicalMcpValue } from "../mcp/definitions";
+import { loadCodeMcpUnknownEffects } from "./codeMcpUnknownEffects";
 import {
   createPrismaWorkspaceCodeGatewayStore,
   createPrismaWorkspaceCodeGrantRepository,
@@ -207,6 +209,40 @@ describe("Workspace code MCP invocations and receipts", () => {
     expect(await prisma.workspaceCodeCall.count({ where: { modelRunId: f.runId, state: "dispatching" } })).toBe(0);
     expect(await grants.openCodeInvocation({ kind: "command", modelRunToolCallId: await f.command(), runId: f.runId,
       sessionId: f.session.id })).toBeNull();
+  });
+
+  it("fences a guest repeat of the model's call whose outcome is unknown, and gives the model the guest's (review 2026-12-09)", async () => {
+    const f = await fixture({ normalizedRequest: { mcpDiscovery: { catalog, epochs: [], version: 2 },
+      workspace: { codeMcp: { ...budgets, maxCalls: 10, maxConcurrent: 10, maxPerSecond: 10 }, enabled: true, internetEnabled: true } } });
+    const grant = await grantFor((await grants.issueCodeGrant(f.binding)).token!);
+    const invocationId = (await grants.openCodeInvocation({ kind: "command", modelRunToolCallId: await f.command(), runId: f.runId,
+      sessionId: f.session.id }))!;
+    const toolName = "mcp_gitlab_create_issue_0000000000";
+    const args = { title: "x" };
+    const key = { argumentsDigest: hashCanonicalMcpValue(args), definitionHash: "d".repeat(64), serverId: "server-gitlab", toolName };
+    const repeat = async () => {
+      const claim = await gateway.claim({ argumentHash: key.argumentsDigest, grant, invocationId, serverId: "server-gitlab", toolName });
+      if (claim.kind !== "claimed") throw new Error(claim.code);
+      return gateway.unknownEffect!({ callId: claim.id, grant, key });
+    };
+    expect(await repeat()).toBeNull();
+    // The model's own create lost its response (the batch's unknown result), and another of other arguments.
+    const lost = new Date(Date.now() - 1_000);
+    await prisma.modelRunToolCall.create({ data: { arguments: args, completedAt: lost, modelRunId: f.runId, ordinal: 90,
+      providerCallId: randomUUID(), result: { callId: "c", content: [{ type: "json", value: { error: "x", message: "m", outcome: "unknown" } }],
+        name: toolName, status: "error" }, roundIndex: 0, startedAt: lost, state: "error", toolName } });
+    await prisma.modelRunToolCall.create({ data: { arguments: { title: "y" }, modelRunId: f.runId, ordinal: 91, providerCallId: randomUUID(),
+      result: { code: "run_ended", outcome: "unknown" }, roundIndex: 0, startedAt: new Date(), state: "error", toolName } });
+    expect((await repeat())?.getTime()).toBe(lost.getTime());
+    // Closed by the run's ending, the same call fences too.
+    const ended = new Date(Date.now() - 500);
+    await prisma.modelRunToolCall.create({ data: { arguments: args, completedAt: ended, modelRunId: f.runId, ordinal: 92,
+      providerCallId: randomUUID(), result: { code: "run_ended", outcome: "unknown" }, roundIndex: 0, startedAt: ended, state: "error", toolName } });
+    expect((await repeat())?.getTime()).toBe(ended.getTime());
+    // The guest's own receipts left dispatching are what the model's fence reads, with the arguments digest.
+    expect(await loadCodeMcpUnknownEffects(prisma, { chatId: f.chat.id, runId: f.runId, userId: f.userId }))
+      .toEqual(expect.arrayContaining([expect.objectContaining({ argumentsDigest: key.argumentsDigest, toolName })]));
+    expect(await loadCodeMcpUnknownEffects(prisma, { chatId: f.chat.id, runId: f.runId, userId: "someone-else" })).toEqual([]);
   });
 
   it("checks the live bearer, the run's own operation and the account on every step", async () => {

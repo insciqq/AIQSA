@@ -1,11 +1,12 @@
 import { Prisma, type ModelRunStatus, type ModelRunToolCall, type PrismaClient } from "@prisma/client";
-import { consumeMcpCallApproval, hasMcpCallApproval, requestMcpApproval } from "../mcp/writeApprovalRepository";
-import type { McpApprovalRequest } from "../mcp/writeApproval";
+import { consumeMcpCallApproval, consumeNamedMcpApprovalOnce, hasMcpCallApproval, requestMcpApproval } from "../mcp/writeApprovalRepository";
+import { mcpApprovalArgumentsDigest, type McpApprovalRequest } from "../mcp/writeApproval";
 import { mcpApprovalRequiredToolCallResult } from "../runs/mcpApprovalGate";
 import { dispatchableModelRunStatuses, isRecord, json } from "../runs/prismaRepositoryShared";
 import { snapshotToolLoopJson, toolLoopPersistenceLimits, type ToolLoopJsonValue } from "../runs/toolLoopPersistence";
 import { decodeFrozenSkillManifest } from "../skills/runManifest";
 import { LOAD_SKILL_TOOL_NAME } from "../tools/skill";
+import { loadCodeMcpUnknownEffects } from "../workspace/codeMcpUnknownEffects";
 
 /**
  * The native engine's `ModelRunToolCall` rows: the record every other table
@@ -37,7 +38,9 @@ export type ToolCallBegin = Readonly<{
   /**
    * The approval continuation's Allow, which must name exactly this call
    * (`approval`): an Allow once is consumed, an Always allow stands. Without
-   * it the call is gated with a new card.
+   * it the call is gated with a new card. A call no approval gates (its server
+   * has standing consent) still consumes the Allow once that names it, so it
+   * cannot authorize a later call once the consent is revoked.
    */
   approvedBy?: string;
   arguments: Record<string, unknown>;
@@ -71,7 +74,7 @@ export type ToolCallBeginResult =
   /** The run is no longer active (Stop won): nothing is recorded or sent. */
   | Readonly<{ kind: "inactive" }>;
 
-type ToolCallClient = Pick<PrismaClient, "$transaction" | "modelRunToolCall" | "mcpToolApproval">;
+type ToolCallClient = Pick<PrismaClient, "$transaction" | "modelRunToolCall" | "mcpToolApproval"> & Partial<Pick<PrismaClient, "$queryRaw">>;
 
 function rowOf(row: ModelRunToolCall): ToolCallRow {
   return {
@@ -127,6 +130,10 @@ async function lockActiveRun(tx: Prisma.TransactionClient, runId: string, userId
 
 export function createToolCallStore(client: ToolCallClient) {
   return {
+    /** Guest code's MCP calls on the run's branch whose outcome is unknown (`loadCodeMcpUnknownEffects`). */
+    codeUnknownEffects(input: Readonly<{ chatId: string; runId: string; userId: string }>) {
+      return client.$queryRaw ? loadCodeMcpUnknownEffects({ $queryRaw: client.$queryRaw.bind(client) }, input) : Promise.resolve([]);
+    },
     hasApproval(input: Pick<ToolCallBegin, "chatId" | "runId" | "userId" | "approvedBy" | "approvalAfter"> & { approval: McpApprovalRequest }) {
       return hasMcpCallApproval(client, input, input.approval, input.approvedBy, input.approvalAfter);
     },
@@ -140,6 +147,10 @@ export function createToolCallStore(client: ToolCallClient) {
         const now = new Date();
         const humanApproved = input.approval
           ? await consumeMcpCallApproval(tx, scope, input.approval, input.approvedBy, input.approvalAfter) : true;
+        if (!input.approval && input.approvedBy) {
+          await consumeNamedMcpApprovalOnce(tx, scope, input.approvedBy, { argumentsDigest: mcpApprovalArgumentsDigest(input.arguments),
+            toolName: input.toolName }, now);
+        }
         const approved = humanApproved || input.approval?.guard?.decision === "allow";
         const base = {
           arguments: json(boundedArguments(input.arguments)),
@@ -208,4 +219,5 @@ export function createToolCallStore(client: ToolCallClient) {
 }
 
 type CreatedToolCallStore = ReturnType<typeof createToolCallStore>;
-export type ToolCallStore = Omit<CreatedToolCallStore, "hasApproval"> & Partial<Pick<CreatedToolCallStore, "hasApproval">>;
+export type ToolCallStore = Omit<CreatedToolCallStore, "codeUnknownEffects" | "hasApproval"> &
+  Partial<Pick<CreatedToolCallStore, "codeUnknownEffects" | "hasApproval">>;
