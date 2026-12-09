@@ -318,6 +318,48 @@ describe("native tool batch", () => {
     expect(UNKNOWN_OUTCOME_APPROVAL_OUTPUT).not.toMatch(/above|below/u);
   });
 
+  it("asks before the model repeats a write guest code lost during this run, whatever the consent (review 2026-12-09)", async () => {
+    const { store } = fakeStore({ gated: true });
+    // The branch's guest receipts as the store reads them when each call is about to be sent.
+    let guestUnknownAt: Date | null = null;
+    const codeUnknownAfter = vi.fn(async () => guestUnknownAt);
+    const create = vi.fn(async ({ call }: { call: ModelToolCall }) => ok(call));
+    // A Workspace command whose script sends the write and loses its response, after the run started.
+    const script = vi.fn(async ({ call }: { call: ModelToolCall }) => {
+      guestUnknownAt = new Date("2026-12-09T10:00:00Z");
+      return ok(call, "Traceback: response lost");
+    });
+    // Always allowed: the tool asks for no approval of its own.
+    const batch = deps({ create: tool("create", "external", create, { approvedBy: "allow-1", retryApproval: () => approval }),
+      run_code: tool("run_code", "external", script) }, { ...store, codeUnknownAfter });
+    const state = { calls: 0 };
+    await runToolBatch(batch, state, { calls: [{ arguments: { code: "create()" }, id: "c0", name: "run_code" }], round: 1 });
+    const outcome = await runToolBatch(batch, state, { calls: [{ arguments: { title: "x" }, id: "c1", name: "create" }], round: 2 });
+    expect(codeUnknownAfter).toHaveBeenLastCalledWith({ chatId: "chat", key: approval, runId: "run", userId: "user" });
+    expect(create).not.toHaveBeenCalled();
+    expect(store.begin).toHaveBeenLastCalledWith(expect.objectContaining({ approval, approvalAfter: new Date("2026-12-09T10:00:00Z"),
+      approvedBy: "allow-1" }));
+    expect(outcome.approvals).toEqual(["approval-1"]);
+    expect(outcome.results[0]).toMatchObject({ outcome: "error", output: UNKNOWN_OUTCOME_APPROVAL_OUTPUT });
+  });
+
+  it("sends a consented call no guest receipt repeats, naming the run's decision for the store to use up (review 2026-12-09)", async () => {
+    const { store } = fakeStore({ gated: true });
+    const codeUnknownAfter = vi.fn(async () => null);
+    const create = vi.fn(async ({ call }: { call: ModelToolCall }) => ok(call));
+    const read = vi.fn(async ({ call }: { call: ModelToolCall }) => ok(call));
+    const batch = deps({ create: tool("create", "external", create, { approvedBy: "allow-1", retryApproval: () => approval }),
+      read: tool("read", "none", read, { retryApproval: () => approval }) }, { ...store, codeUnknownAfter });
+    await runToolBatch(batch, { calls: 0 }, { calls: [{ arguments: { title: "x" }, id: "c1", name: "create" },
+      { arguments: {}, id: "c2", name: "read" }], round: 1 });
+    expect(create).toHaveBeenCalledTimes(1);
+    // The model re-formed the approved call after the user wrote: no continuation names it, the run's decision still goes.
+    expect(store.begin).toHaveBeenCalledWith(expect.objectContaining({ approvedBy: "allow-1", providerCallId: "c1" }));
+    expect(store.begin).not.toHaveBeenCalledWith(expect.objectContaining({ approval: expect.anything() }));
+    // A read-only call is never a repeat of a write.
+    expect(codeUnknownAfter).toHaveBeenCalledTimes(1);
+  });
+
   it("sends the continuation's approved call with the Allow that names it, and a completed call settles the effect", async () => {
     const create = vi.fn(async ({ call }: { call: ModelToolCall }) => ok(call));
     const { store } = fakeStore();

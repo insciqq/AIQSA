@@ -19,27 +19,18 @@ export type UnknownEffect = Readonly<{
   userSpokeSince: boolean;
 }>;
 
-/**
- * A call as an effect: the tool and its arguments, or the digest of its canonical arguments when only that was kept
- * (a Workspace guest code receipt, `lib/server/workspace/codeMcpUnknownEffects.ts`).
- */
-export type EffectCall = Pick<ModelToolCall, "arguments" | "name"> | Readonly<{ argumentsDigest: string; name: string }>;
-
 export type UnknownEffects = Readonly<{
   /** The unknown effect an equivalent earlier call left, or null. */
   find(call: Pick<ModelToolCall, "arguments" | "name">): UnknownEffect | null;
   /** A call was sent (or may have been) with this outcome. */
-  record(call: EffectCall, outcome: "complete" | "error" | "unknown", after?: Date): void;
+  record(call: Pick<ModelToolCall, "arguments" | "name">, outcome: "complete" | "error" | "unknown", after?: Date): void;
   /** The user wrote into the running turn (a delivered follow-up). */
   userSpoke(): void;
 }>;
 
-/**
- * One effect: the tool and its canonical arguments, the same digest an MCP approval and a guest code receipt keep
- * (`mcpApprovalArgumentsDigest`), so the model's calls and guest code's calls of one MCP tool are the same effect.
- */
-export function effectKey(call: EffectCall): string {
-  return `${call.name}\u0000${"argumentsDigest" in call ? call.argumentsDigest : hashCanonicalMcpValue(call.arguments ?? {})}`;
+/** One effect: the tool and its canonical arguments. */
+export function effectKey(call: Pick<ModelToolCall, "arguments" | "name">): string {
+  return `${call.name}\u0000${hashCanonicalMcpValue(call.arguments ?? {})}`;
 }
 
 function parsedArguments(value: string): Record<string, unknown> | null {

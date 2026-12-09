@@ -491,21 +491,29 @@ async function settleCancelledResult(deps: ToolBatchDeps, tool: EngineTool, exec
  * whether a person already gave it, and else the guard's verdict. `begin` consumes or requests it in the call's recording
  * transaction; a sub-agent hands back a call that would wait (`approvalHandBack`).
  */
-async function resolveApproval(deps: ToolBatchDeps, tool: EngineTool, call: ModelToolCall, retry: RetryApproval | undefined,
+async function resolveApproval(deps: ToolBatchDeps, tool: EngineTool, call: ModelToolCall, ownRetry: RetryApproval | undefined,
   approved: ApprovedToolCall | undefined): Promise<Readonly<{ approval: McpApprovalRequest | undefined; approvalAfter: Date | undefined;
-    approvedBy: string | undefined; humanApproved: boolean }>> {
+    approvedBy: string | undefined; humanApproved: boolean; retried: boolean }>> {
+  let retry = ownRetry;
+  // A guest code call of the branch with the same server, tool and arguments whose outcome is unknown, read as the call is
+  // about to be sent: the call repeats it, so it asks whatever the consent (review 2026-12-09, `codeMcpUnknownAfter`).
+  const exact = tool.effects === "external" ? tool.retryApproval?.(call) : undefined;
+  const codeAfter = exact ? await deps.store.codeUnknownAfter?.({ chatId: deps.chatId, key: exact, runId: deps.runId,
+    userId: deps.userId }) : null;
+  if (exact && codeAfter && (!retry || retry.approvalAfter < codeAfter)) retry = { approval: retry?.approval ?? exact, approvalAfter: codeAfter };
   let approval = retry?.approval ?? tool.approval?.(call);
   const approvalAfter = retry?.approvalAfter;
   // The user's Allow the continuation names for exactly this call, else the decision admission named (`tool.approvedBy`),
   // which counts for an unknown-outcome retry too: the exact-call match and `approvalAfter` still refuse a stale or
-  // different decision, so a fresh Always allow on the retry card is honoured.
-  const approvedBy = (approved?.callId === call.id ? approved.approvalId : undefined) ?? (approval ? tool.approvedBy : undefined);
+  // different decision, so a fresh Always allow on the retry card is honoured. A call no approval gates passes it too, and
+  // the store uses up an Allow once of exactly that call (`begin`), so it cannot outlive a revoked consent.
+  const approvedBy = (approved?.callId === call.id ? approved.approvalId : undefined) ?? tool.approvedBy;
   // A person's existing approval is honoured before any model check; a retry of an unknown effect never goes to the guard.
   const humanApproved = Boolean(approval && await deps.store.hasApproval?.({ chatId: deps.chatId, runId: deps.runId,
     userId: deps.userId, approval, approvalAfter, approvedBy }));
   if (!retry && !humanApproved && tool.guardedApproval) approval = await tool.guardedApproval(call, deps.signal);
   deps.signal.throwIfAborted();
-  return { approval, approvalAfter, approvedBy, humanApproved };
+  return { approval, approvalAfter, approvedBy, humanApproved, retried: retry !== undefined };
 }
 
 async function executeWithRetries(deps: ToolBatchDeps, tool: EngineTool, execution: EngineToolExecution): Promise<ToolExecutionResult> {
@@ -598,7 +606,7 @@ export async function runToolBatch(deps: ToolBatchDeps, state: ToolBatchState, i
       const result = jsonError(call, { error: "tool_binding_unavailable", message });
       return notRun({ output: message, refused: { result, toolName: call.name }, settled: { kind: "result", result } });
     }
-    const { approval, approvalAfter, approvedBy, humanApproved } = await resolveApproval(deps, tool, call, before.retry,
+    const { approval, approvalAfter, approvedBy, humanApproved, retried } = await resolveApproval(deps, tool, call, before.retry,
       input.approved);
     // A sub-agent never asks the user itself: the call that would wait goes back to the main agent, unsent and card-free.
     if (deps.approvalHandBack && approval && !humanApproved && approval.guard?.decision !== "allow") {
@@ -613,7 +621,7 @@ export async function runToolBatch(deps: ToolBatchDeps, state: ToolBatchState, i
     deps.history.record(begun.row);
     if (begun.kind === "gated") {
       const approvalId = begun.approvalId;
-      return notRun({ output: before.retry ? UNKNOWN_OUTCOME_APPROVAL_OUTPUT : APPROVAL_PENDING_OUTPUT,
+      return notRun({ output: retried ? UNKNOWN_OUTCOME_APPROVAL_OUTPUT : APPROVAL_PENDING_OUTPUT,
         settled: { kind: "awaiting_approval" }, onWait: () => approvals.push(approvalId) });
     }
     executed += 1;

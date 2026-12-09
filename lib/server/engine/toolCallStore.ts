@@ -6,7 +6,7 @@ import { dispatchableModelRunStatuses, isRecord, json } from "../runs/prismaRepo
 import { snapshotToolLoopJson, toolLoopPersistenceLimits, type ToolLoopJsonValue } from "../runs/toolLoopPersistence";
 import { decodeFrozenSkillManifest } from "../skills/runManifest";
 import { LOAD_SKILL_TOOL_NAME } from "../tools/skill";
-import { loadCodeMcpUnknownEffects } from "../workspace/codeMcpUnknownEffects";
+import { codeMcpUnknownAfter } from "../workspace/codeMcpUnknownEffects";
 
 /**
  * The native engine's `ModelRunToolCall` rows: the record every other table
@@ -130,9 +130,9 @@ async function lockActiveRun(tx: Prisma.TransactionClient, runId: string, userId
 
 export function createToolCallStore(client: ToolCallClient) {
   return {
-    /** Guest code's MCP calls on the run's branch whose outcome is unknown (`loadCodeMcpUnknownEffects`). */
-    codeUnknownEffects(input: Readonly<{ chatId: string; runId: string; userId: string }>) {
-      return client.$queryRaw ? loadCodeMcpUnknownEffects({ $queryRaw: client.$queryRaw.bind(client) }, input) : Promise.resolve([]);
+    /** The latest guest code call of the run's branch the call repeats whose outcome is unknown (`codeMcpUnknownAfter`). */
+    codeUnknownAfter(input: Pick<ToolCallBegin, "chatId" | "runId" | "userId"> & Readonly<{ key: McpApprovalRequest }>): Promise<Date | null> {
+      return client.$queryRaw ? codeMcpUnknownAfter({ $queryRaw: client.$queryRaw.bind(client) }, input) : Promise.resolve(null);
     },
     hasApproval(input: Pick<ToolCallBegin, "chatId" | "runId" | "userId" | "approvedBy" | "approvalAfter"> & { approval: McpApprovalRequest }) {
       return hasMcpCallApproval(client, input, input.approval, input.approvedBy, input.approvalAfter);
@@ -219,5 +219,5 @@ export function createToolCallStore(client: ToolCallClient) {
 }
 
 type CreatedToolCallStore = ReturnType<typeof createToolCallStore>;
-export type ToolCallStore = Omit<CreatedToolCallStore, "codeUnknownEffects" | "hasApproval"> &
-  Partial<Pick<CreatedToolCallStore, "codeUnknownEffects" | "hasApproval">>;
+export type ToolCallStore = Omit<CreatedToolCallStore, "codeUnknownAfter" | "hasApproval"> &
+  Partial<Pick<CreatedToolCallStore, "codeUnknownAfter" | "hasApproval">>;

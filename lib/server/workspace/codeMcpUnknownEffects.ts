@@ -13,9 +13,6 @@ export function codeMcpEffectDigest(key: McpApprovalCallKey): string {
 
 export type CodeMcpUnknownEffectInput = Readonly<{ callId: string; grant: WorkspaceCodeGatewayGrant; key: McpApprovalCallKey }>;
 
-/** A guest code MCP call on a branch whose outcome is unknown, as the model's effect fence takes it. */
-export type CodeMcpUnknownEffect = Readonly<{ after: Date; argumentsDigest: string; toolName: string }>;
-
 /**
  * The runs whose effects count for a run of a chat's branch: the run itself and every run of the branch's
  * messages (including copied source runs and regenerations of an ancestor question), never unrelated branches
@@ -45,29 +42,38 @@ function branchRunsSql(input: Readonly<{ chatId: string; runId: string; userId: 
 }
 
 /**
- * The model's own calls of a tool on the given runs whose outcome is unknown, as `unknownEffects.ts` reads them
- * from the transcript: still running once sent, closed by the run's ending (`runEndedToolCallResult`) or failed
- * after it may have been sent (`toolBatch.ts`). Only those with the same canonical arguments count; the latest
- * attempt's time is the fence. Like a guest receipt's, it is never settled by a later call (fails closed).
+ * The model's own calls of a tool on the given runs whose outcome is still unknown, by the engine's rule
+ * (`lib/server/engine/unknownEffects.ts`): a call still running once sent, closed by the run's ending
+ * (`runEndedToolCallResult`) or failed after it may have been sent (`toolBatch.ts`) stays unknown until a strictly
+ * later call of the same agent with the same canonical arguments completes; one agent's completion never settles
+ * another's (review 2026-12-09: a repeat the user allowed and that completed must not ask again). Returns the latest
+ * open attempt's time.
  */
 async function modelUnknownAfter(tx: Pick<Prisma.TransactionClient, "modelRunToolCall">, runIds: readonly string[],
   key: Pick<McpApprovalCallKey, "argumentsDigest" | "toolName">): Promise<Date | null> {
   if (runIds.length === 0) return null;
   const rows = await tx.modelRunToolCall.findMany({
-    select: { arguments: true, completedAt: true, startedAt: true },
+    select: { arguments: true, completedAt: true, startedAt: true, state: true, subagentThreadId: true },
     where: { modelRunId: { in: [...runIds] }, toolName: key.toolName, OR: [
       { startedAt: { not: null }, state: "running" },
       { result: { equals: "unknown", path: ["outcome"] }, state: "error" },
-      { result: { equals: "unknown", path: ["content", "0", "value", "outcome"] }, state: "error" }
+      { result: { equals: "unknown", path: ["content", "0", "value", "outcome"] }, state: "error" },
+      { state: "complete" }
     ] }
   });
-  let latest: number | null = null;
+  // Per agent (the main agent's rows carry no thread): its latest unknown attempt and its latest completion.
+  const agents = new Map<string, { completed: number; unknown: number | null }>();
   for (const row of rows) {
     if (hashCanonicalMcpValue(row.arguments ?? {}) !== key.argumentsDigest) continue;
+    const agent = agents.get(row.subagentThreadId ?? "") ?? { completed: 0, unknown: null };
     const at = Math.max(row.startedAt?.getTime() ?? 0, row.completedAt?.getTime() ?? 0);
-    latest = Math.max(latest ?? 0, at);
+    if (row.state === "complete") agent.completed = Math.max(agent.completed, row.completedAt?.getTime() ?? at);
+    else agent.unknown = Math.max(agent.unknown ?? 0, at);
+    agents.set(row.subagentThreadId ?? "", agent);
   }
-  return latest === null ? null : new Date(latest);
+  // A completion settles only when strictly newer; on a tie the uncertainty stays (fails closed).
+  const open = [...agents.values()].flatMap((agent) => agent.unknown !== null && agent.completed <= agent.unknown ? [agent.unknown] : []);
+  return open.length === 0 ? null : new Date(Math.max(...open));
 }
 
 /**
@@ -105,17 +111,21 @@ export async function bindCodeMcpEffect(db: Pick<PrismaClient, "$transaction">, 
 }
 
 /**
- * The guest code MCP calls of a run's branch whose outcome is unknown (or still dispatching), for the model's
- * effect fence (`lib/server/engine/execution.ts`), so a model call repeating one asks the user too. Receipts
- * before 2026-12-09 kept a definition-bound digest the model cannot match; they still fence guest calls.
+ * When a model MCP call of an interactive run is about to be sent: the latest guest code call of the run's branch
+ * of the same server, tool and arguments whose outcome is unknown or still dispatching, matched as the gateway's
+ * own check matches (both digest forms), or null. The model's call then asks like a repeat of its own unknown
+ * effect, whatever the consent (review 2026-12-09, `resolveApproval` in `lib/server/engine/toolBatch.ts`).
  */
-export async function loadCodeMcpUnknownEffects(db: Pick<PrismaClient, "$queryRaw">,
-  input: Readonly<{ chatId: string; runId: string; userId: string }>): Promise<CodeMcpUnknownEffect[]> {
-  const rows = await db.$queryRaw<Array<{ after: Date; argumentHash: string; toolName: string }>>(Prisma.sql`
+export async function codeMcpUnknownAfter(db: Pick<PrismaClient, "$queryRaw">, input: Readonly<{ chatId: string; key: McpApprovalCallKey;
+  runId: string; userId: string }>): Promise<Date | null> {
+  const { key } = input;
+  const [result] = await db.$queryRaw<Array<{ unknownAfter: Date | null }>>(Prisma.sql`
     ${branchRunsSql(input)}
-    SELECT call."toolName", call."argumentHash", COALESCE(call."settledAt", call."createdAt") AS "after"
+    SELECT max(COALESCE(call."settledAt", call."createdAt")) AS "unknownAfter"
     FROM "WorkspaceCodeCall" call JOIN relevant r ON r."id" = call."modelRunId"
-    WHERE call."state" IN ('unknown', 'dispatching')
+    WHERE call."serverId" = ${key.serverId} AND call."toolName" = ${key.toolName}
+      AND call."argumentHash" IN (${key.argumentsDigest}, ${codeMcpEffectDigest(key)})
+      AND call."state" IN ('unknown', 'dispatching')
   `);
-  return rows.map((row) => ({ after: row.after, argumentsDigest: row.argumentHash, toolName: row.toolName }));
+  return result?.unknownAfter ?? null;
 }

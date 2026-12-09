@@ -118,9 +118,10 @@ describe("native tool call records", () => {
   it("uses up the Allow once a call under standing consent names, so a revoked consent leaves nothing to reuse", async () => {
     const { approval, begin, chatId, run, runId, serverId, userId } = await fixture();
     const earlier = await run("cancelled");
+    let refused = 0;
     const allowOnce = async (argumentsDigest: string) => {
       const refusedCall = await prisma.modelRunToolCall.create({ data: { arguments: { id: "r-1" }, completedAt: new Date(),
-        modelRunId: earlier.id, ordinal: 0, providerCallId: `call-${randomUUID()}`, roundIndex: 1, state: "error", toolName: approval.toolName } });
+        modelRunId: earlier.id, ordinal: refused++, providerCallId: `call-${randomUUID()}`, roundIndex: 1, state: "error", toolName: approval.toolName } });
       return prisma.mcpToolApproval.create({ data: { argumentsDigest, chatId, decidedAt: new Date(), decision: "allow_once",
         definitionHash: approval.definitionHash, expiresAt: new Date(Date.now() + 60_000), modelRunId: earlier.id, serverId,
         serverName: approval.serverName, source: "model", toolCallId: refusedCall.id, toolName: approval.toolName,
