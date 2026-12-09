@@ -413,6 +413,16 @@ export const MANAGE_MEMORY_RUN_SCOPED_NOTE =
   "offered, and the memory note as it is now is in the prompt whenever this chat reads Memory. Do not repeat the change; " +
   "call the tool again only for a new request of the user.";
 
+/**
+ * What later turns read of a `search_past_chats` or `read_past_chat` result, which stays within its run
+ * (`runScopedResult`). The generic note's "call the tool again if it is still needed" made a model search again on every
+ * later turn of a chat once it had searched, trivial follow-ups included (production audit 2026-12-09).
+ */
+export const PAST_CHATS_RUN_SCOPED_NOTE =
+  "These past-chat excerpts were used only in the answer that produced them and are not kept; that answer says what they " +
+  "showed. Search or read past chats again only when the user's new message needs something from an earlier chat that " +
+  "this conversation does not already hold.";
+
 /** Conversation files the self-service tools may read: those of the run's frozen branch and its own message. */
 const ADMITTED_ATTACHMENTS_LIMIT = 256;
 
@@ -475,8 +485,8 @@ export async function buildToolRegistry(input: ToolRegistryInput): Promise<ToolR
   const listedTool = (name: string) => (): EngineToolActivity => descriptors.get(name) ?? {};
 
   // Past-chat search (operator decision 2026-11-22, replacing `memory_search`): read only, where admission froze it. Its
-  // results stay within this run (`runScopedResult`), so a later turn searches again and every disclosure is rechecked
-  // against the owner, the switches and the chats' eligibility; one call budget counts the run's searches and reads.
+  // results stay within this run (`runScopedResult`), so a later turn that needs them searches again and every disclosure
+  // is rechecked against the owner, the switches and the chats' eligibility; one call budget counts the run's searches and reads.
   const pastChats = input.services.pastChats;
   if (clientTools && request.memory?.pastChats === true && pastChats) {
     const budget = createPastChatsCallBudget();
@@ -484,9 +494,11 @@ export async function buildToolRegistry(input: ToolRegistryInput): Promise<ToolR
     const pastChatsContext = (execution: EngineToolExecution): PastChatsToolContext => ({ budget, chatId: input.chatId,
       runId: input.runId, signal: execution.signal, timeZone, userId: input.userId });
     add({ activity: listedTool(searchPastChatsTool.name), definition: searchPastChatsTool, effects: "none", observationSource: "workspace",
-      runScopedResult: true, execute: (execution) => pastChats.search(execution.call, pastChatsContext(execution)) });
+      runScopedNote: PAST_CHATS_RUN_SCOPED_NOTE, runScopedResult: true,
+      execute: (execution) => pastChats.search(execution.call, pastChatsContext(execution)) });
     add({ activity: listedTool(readPastChatTool.name), definition: readPastChatTool, effects: "none", observationSource: "workspace",
-      runScopedResult: true, execute: (execution) => pastChats.read(execution.call, pastChatsContext(execution)) });
+      runScopedNote: PAST_CHATS_RUN_SCOPED_NOTE, runScopedResult: true,
+      execute: (execution) => pastChats.read(execution.call, pastChatsContext(execution)) });
   }
 
   for (const definition of skillToolsForRequest(request)) {

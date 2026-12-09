@@ -69,7 +69,8 @@ export type HarnessPromptInput = Readonly<{
  */
 export const HARNESS_PAST_CHATS_LINE = "- When the user refers, explicitly or implicitly, to earlier work, a previous result, a template, a style or a " +
   `decision ("like last time", "the report we did"), search their earlier chats with \`${HARNESS_TOOL_NAMES.searchPastChats}\` before ` +
-  `you answer, and before saying you do not know a past detail. When an excerpt is not enough, read that chat with \`${HARNESS_TOOL_NAMES.readPastChat}\`.`;
+  `you answer, and before saying you do not know a past detail. When an excerpt is not enough, read that chat with \`${HARNESS_TOOL_NAMES.readPastChat}\`. ` +
+  "Do not search for a follow-up about work that is already in this conversation.";
 
 /** One saved secret `read_secret` can read in this run. */
 export type SavedSecretFact = Readonly<{

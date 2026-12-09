@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { MCP_APPROVAL_BUTTON_LABELS } from "../../contracts/mcpApprovals";
+import { READ_PAST_CHAT_TOOL_NAME, SEARCH_PAST_CHATS_TOOL_NAME } from "../../contracts/pastChats";
 import { workspaceOperationFailureMessage } from "../../contracts/workspaceFailure";
 import type { ModelRunSseEvent } from "../../domain/modelRunEvents";
 import { logEvent, runWithToolCallObservation } from "../observability";
@@ -31,7 +32,7 @@ import { WorkspaceRuntimeError } from "../workspace/runtime";
 import { engineToolCallKind } from "./toolCallKind";
 import type { ToolCallRow, ToolCallStore } from "./toolCallStore";
 import { recordToolCall, type SettledToolCall } from "./toolCallTelemetry";
-import type { EngineTool, EngineToolExecution, ToolRegistry, ToolResource } from "./toolRegistry";
+import { PAST_CHATS_RUN_SCOPED_NOTE, type EngineTool, type EngineToolExecution, type ToolRegistry, type ToolResource } from "./toolRegistry";
 import { READ_TOOL_RESULT_NAME, TOOL_RESULT_LIMITS, toolModelOutput, toolOutputExcerpt, toolResultImage, toolResultOutputText } from "./toolResults";
 import type { TranscriptItem, TranscriptToolResultItem } from "./transcript";
 import type { UnknownEffects } from "./unknownEffects";
@@ -89,11 +90,24 @@ export const APPROVAL_PENDING_OUTPUT =
 export const RUN_SCOPED_RESULT_NOTE =
   "This result was used only in the answer that produced it and is not kept. Call the tool again if it is still needed.";
 
+const PAST_CHAT_TOOL_NAMES: ReadonlySet<string> = new Set([READ_PAST_CHAT_TOOL_NAME, SEARCH_PAST_CHATS_TOOL_NAME]);
+
+/**
+ * A stored item as later turns read it. Transcripts keep the note they were written with, and past-chat results written
+ * before 2026-12-09 hold the generic one, which made a model search again on every later turn of their chat (production
+ * audit 2026-12-09): they read the past-chat note instead, keyed by the tool's name, since the reading run may not offer
+ * past-chat search, and with no data migrated.
+ */
+export function storedTranscriptRecord(item: TranscriptItem): TranscriptItem {
+  return item.kind === "tool_result" && item.output === RUN_SCOPED_RESULT_NOTE && PAST_CHAT_TOOL_NAMES.has(item.name)
+    ? { ...item, output: PAST_CHATS_RUN_SCOPED_NOTE } : item;
+}
+
 /** The transcript record of an item: later turns read a note in place of a run-scoped result. */
 export function transcriptRecord(registry: ToolRegistry, item: TranscriptItem): TranscriptItem {
   if (item.kind !== "tool_result") return item;
   const tool = registry.resolve(item.name);
-  return tool?.runScopedResult ? { ...item, output: tool.runScopedNote ?? RUN_SCOPED_RESULT_NOTE } : item;
+  return tool?.runScopedResult ? { ...item, output: tool.runScopedNote ?? RUN_SCOPED_RESULT_NOTE } : storedTranscriptRecord(item);
 }
 
 /** A call refused because an equivalent earlier call's effect is unknown and the user has not spoken since. */

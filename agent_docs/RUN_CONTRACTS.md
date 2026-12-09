@@ -23,7 +23,7 @@ How an accepted message becomes an answer. The pipeline lives in `lib/server/run
 
 The native agent engine (`lib/server/engine/`) replaced the old run core and runs every turn, whichever path admits it (operator decision 2026-10-23). A model the engine cannot run (no tool calling, an adapter it does not render) is refused at admission with a stable code, never answered another way (`lib/server/engine/handlerSupport.ts`).
 
-`RunTranscriptItem` is the run's provider-neutral transcript beside its rows: it holds tool results, stays private to its chat, is never exported and is deleted with its run. Past-chat search and `manage_memory` results (`runScopedResult`) stay within their run, so later turns search again and eligibility is rechecked at every disclosure (`agent_docs/MEMORY.md`).
+`RunTranscriptItem` is the run's provider-neutral transcript beside its rows: it holds tool results, stays private to its chat, is never exported and is deleted with its run. Past-chat search and `manage_memory` results (`runScopedResult`) stay within their run: later turns read a note in their place, so a later turn that needs them searches again and eligibility is rechecked at every disclosure (`agent_docs/MEMORY.md`).
 
 ## Answer first
 

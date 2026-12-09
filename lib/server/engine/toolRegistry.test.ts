@@ -7,7 +7,7 @@ import { WORKSPACE_MCP_TOOL_ALLOWLIST } from "../../domain/workspace";
 import type { WorkspaceCoordinator } from "../workspace/coordinator";
 import { namespacedWorkspaceToolName } from "../workspace/toolCatalog";
 import {
-  MANAGE_MEMORY_RUN_SCOPED_NOTE, WORKSPACE_RESOURCE_KEY, buildToolRegistry, engineMcpBindings, engineSnapshotMcpBindings, mcpResourceKey,
+  MANAGE_MEMORY_RUN_SCOPED_NOTE, PAST_CHATS_RUN_SCOPED_NOTE, WORKSPACE_RESOURCE_KEY, buildToolRegistry, engineMcpBindings, engineSnapshotMcpBindings, mcpResourceKey,
   type EngineMcpBinding, type ToolRegistryInput
 } from "./toolRegistry";
 import { transcriptRecord } from "./toolBatch";
@@ -99,6 +99,16 @@ describe("native tool registry", () => {
     const registry = await buildToolRegistry(input({ request: request({ memory }), services }));
     expect(registry.resolve("search_past_chats")).toMatchObject({ effects: "none", runScopedResult: true });
     expect(registry.resolve("read_past_chat")).toMatchObject({ effects: "none", runScopedResult: true });
+    // Later turns read a note of their own in place of the excerpts, which asks for no repeat (production audit 2026-12-09).
+    for (const name of ["search_past_chats", "read_past_chat"]) {
+      expect(registry.resolve(name)?.runScopedNote).toBe(PAST_CHATS_RUN_SCOPED_NOTE);
+      const found = { callId: "c1", id: "item-1", kind: "tool_result" as const, name, outcome: "complete" as const, output: "PAST_EXCERPT" };
+      expect(transcriptRecord(registry, found)).toEqual({ ...found, output: PAST_CHATS_RUN_SCOPED_NOTE });
+    }
+    expect(PAST_CHATS_RUN_SCOPED_NOTE).toContain("are not kept");
+    expect(PAST_CHATS_RUN_SCOPED_NOTE).toContain("only when the user's new message needs something from an earlier chat that this " +
+      "conversation does not already hold");
+    expect(PAST_CHATS_RUN_SCOPED_NOTE).not.toMatch(/still needed|if needed/u);
     expect(registry.resolve("memory_search")).toBeUndefined();
     expect(registry.resolve(READ_TOOL_RESULT_NAME)?.runScopedResult).toBeUndefined();
     const execution = (id: string) => ({ call: { arguments: { after: null, before: null, limit: null, query: "rollback" }, id,

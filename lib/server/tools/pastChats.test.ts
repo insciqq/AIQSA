@@ -77,6 +77,8 @@ describe("past-chat tool definitions", () => {
     expect(searchPastChatsTool.description).toMatch(/earlier work/u);
     expect(searchPastChatsTool.description).toMatch(/before saying you do not know/u);
     expect(searchPastChatsTool.description).toMatch(/does not prove/u);
+    // Production audit 2026-12-09: the triggers stay, and a follow-up on work already in this chat is no reason to search.
+    expect(searchPastChatsTool.description).toContain("Not for a follow-up about work that is already in this conversation.");
     expect(searchPastChatsTool.description).toContain(`At most ${PAST_CHATS_CALL_LIMITS.searches} calls`);
     expect(readPastChatTool.description).toContain(`At most ${PAST_CHATS_CALL_LIMITS.reads} calls`);
   });

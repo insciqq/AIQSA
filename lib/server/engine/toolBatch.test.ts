@@ -13,6 +13,7 @@ import {
   AUTO_TOOL_NOT_LOADED_OUTPUT,
   RUN_SCOPED_RESULT_NOTE,
   runToolBatch,
+  storedTranscriptRecord,
   SUBAGENT_TOOL_TIME_EXHAUSTED_OUTPUT,
   TOOL_ADDED_DURING_RESPONSE_OUTPUT,
   TOOL_BATCH_LIMITS,
@@ -28,7 +29,7 @@ import {
   type ToolsClosedReader
 } from "./toolBatch";
 import { createToolCallStore, type ToolCallBeginResult, type ToolCallRow, type ToolCallStore } from "./toolCallStore";
-import type { EngineTool, EngineToolEffects, ToolRegistry } from "./toolRegistry";
+import { PAST_CHATS_RUN_SCOPED_NOTE, type EngineTool, type EngineToolEffects, type ToolRegistry } from "./toolRegistry";
 import { TOOL_RESULT_LIMITS, toolModelOutput, toolOutputExcerpt, toolResultOutputText } from "./toolResults";
 import { rehydratePersistedSearchToolExecutionResult } from "../search/toolResult";
 import { threeEngineResult } from "../search/toolResult.testFixtures";
@@ -38,6 +39,7 @@ import { SearchToolCancelledError } from "../search/toolExecutor";
 import { mixedToolsImagePlan } from "@/tests/support/openRouterTools";
 import { workspaceOperationFailureMessage } from "../../contracts/workspaceFailure";
 import { MCP_APPROVAL_BUTTON_LABELS } from "../../contracts/mcpApprovals";
+import { READ_PAST_CHAT_TOOL_NAME, SEARCH_PAST_CHATS_TOOL_NAME } from "../../contracts/pastChats";
 import { ImageInputError, ImageToolError, markImageFailureNotSent } from "../images/inputError";
 import { ImageGenerationError } from "../providers/imageGeneration";
 import { imageFailureDiagnostic } from "../providers/imageFailure";
@@ -1021,6 +1023,25 @@ describe("native tool batch", () => {
     expect(outcome.results[0]!.handle).toBeUndefined();
     const records = outcome.results.map((item) => transcriptRecord(batch.registry, item));
     expect(records.map((item) => item.kind === "tool_result" ? item.output : null)).toEqual([RUN_SCOPED_RESULT_NOTE, "found"]);
+  });
+
+  // Production audit 2026-12-09: a model read the generic note on a past-chat result as a reason to search again on every
+  // later turn of the chat. Transcripts keep the note they were written with, so later turns read the past-chat note there.
+  it("reads a past-chat result stored with the generic note with the past-chat note, and every other record as stored", () => {
+    const stored = (name: string, output: string) => ({ callId: "c1", id: "item-1", kind: "tool_result" as const, name,
+      outcome: "complete" as const, output });
+    // Past-chat search may be off in the run that reads them: the tool names decide, not this run's registry.
+    const { registry } = deps({}, fakeStore().store);
+    for (const name of [SEARCH_PAST_CHATS_TOOL_NAME, READ_PAST_CHAT_TOOL_NAME]) {
+      expect(storedTranscriptRecord(stored(name, RUN_SCOPED_RESULT_NOTE))).toEqual(stored(name, PAST_CHATS_RUN_SCOPED_NOTE));
+      expect(transcriptRecord(registry, stored(name, RUN_SCOPED_RESULT_NOTE))).toEqual(stored(name, PAST_CHATS_RUN_SCOPED_NOTE));
+      const other = stored(name, "an error the call returned");
+      expect(storedTranscriptRecord(other)).toBe(other);
+    }
+    for (const item of [stored("lookup", RUN_SCOPED_RESULT_NOTE), stored("manage_memory", "a note"),
+      { arguments: "{}", callId: "c1", id: "item-0", kind: "tool_call" as const, name: SEARCH_PAST_CHATS_TOOL_NAME }]) {
+      expect(storedTranscriptRecord(item)).toBe(item);
+    }
   });
 
   it("blocks a third identical read after two identical successes", async () => {

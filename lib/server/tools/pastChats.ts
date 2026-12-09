@@ -53,7 +53,8 @@ const DATE_DESCRIPTION = "A day as YYYY-MM-DD in the user's time zone, or null."
 
 const SEARCH_DESCRIPTION = "Search the user's own earlier chats (never this one). Use it when the user refers, explicitly or implicitly, " +
   "to earlier work, a previous result, a template, a style or a decision (\"like last time\", \"the report we did\", \"that ticket\"), " +
-  "and before saying you do not know something the user may have told you before. With query: excerpts ranked by relevance, " +
+  "and before saying you do not know something the user may have told you before. Not for a follow-up about work that is " +
+  "already in this conversation. With query: excerpts ranked by relevance, " +
   "matching exact words (names, ticket and campaign numbers, file names, ids) and meaning; write the distinctive words the earlier " +
   "chat would contain, several in one query. Without query (null): the user's most recent chats, newest first. after and before " +
   "narrow to turns on or after, and before, a day. Each result names its chatId, chatTitle, date and messageId; when an excerpt is " +
