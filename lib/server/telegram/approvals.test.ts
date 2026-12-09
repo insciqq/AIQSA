@@ -216,7 +216,11 @@ describe("Telegram MCP approvals: the message", () => {
     expect(text(card)).toContain(TELEGRAM_APPROVAL_COPY.pendingCode);
     expect(text(card, true)).toContain(TELEGRAM_COPY.approvalExpired);
     expect(text({ ...card, state: "allowed_once" }, true)).toContain(TELEGRAM_COPY.allowedOnce);
-    expect(text({ ...card, state: "allowed_server" })).toContain("Always allowed for Jira");
+    expect(text({ ...card, state: "allowed_server" })).toContain("Always allowed for Jira: its tools that may change data now run without asking.");
+    // A card the guard asked about says the same: the consent switches the guard off for the server too.
+    const guarded = text({ ...card, state: "allowed_server", guardReason: "Please review." });
+    expect(guarded).toContain("Always allowed for Jira: its tools that may change data now run without asking.");
+    expect(guarded).not.toContain("Automatic checks");
     expect(text({ ...card, state: "denied" })).toContain(TELEGRAM_COPY.denied);
   });
 });

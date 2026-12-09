@@ -39,8 +39,8 @@ export class McpApprovalRequiredError extends Error {
 /**
  * The approval gate of a guest-code call, after the shared pipeline
  * prepared its exact current definition and before anything is dispatched.
- * The admitted guard checks writes, including standing consent. Without it,
- * the previous consent policy applies. A matching explicit human approval
+ * A write to a server with standing consent runs unasked; the admitted guard
+ * checks the other writes. A matching explicit human approval
  * still authorizes the exact call; otherwise an ask is refused after
  * the run's pending request (its card) is recorded. Without a store the gate
  * fails closed.

@@ -158,8 +158,7 @@ function stateText(card: McpApprovalCard, expired: boolean): string {
   switch (card.state) {
     case "allowed_automatically": return "Allowed automatically.";
     case "allowed_once": return TELEGRAM_COPY.allowedOnce;
-    case "allowed_server": return card.guardReason
-      ? "Standing consent saved for this server. Automatic checks still apply." : telegramAlwaysAllowedText(card.serverName);
+    case "allowed_server": return `${telegramAlwaysAllowedText(card.serverName)}: its tools that may change data now run without asking.`;
     case "denied": return TELEGRAM_COPY.denied;
     case "pending":
       if (expired) return TELEGRAM_COPY.approvalExpired;
