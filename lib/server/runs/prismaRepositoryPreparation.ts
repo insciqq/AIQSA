@@ -8,8 +8,8 @@ import { ChatPdfPreparationError } from "../uploads/chatPdfCore";
 import { clearChatSearch, markChatSearchDirty } from "../chatSearch/index/dirty";
 import { temporaryChatRetentionDeadline } from "../chats/temporaryRetention";
 import {
-  assertWorkspaceFollowupClaim, predecessorReleasesSuccessor, prepareWorkspaceFollowupAdmission,
-  storeWorkspaceFollowupAdmission, WorkspaceFollowupError
+  assertWorkspaceFollowupClaim, followupExpired, followupReleased, prepareWorkspaceFollowupAdmission,
+  storeWorkspaceFollowupAdmission, WorkspaceFollowupError, workspaceHeldInPassing
 } from "./workspaceFollowupPersistence";
 import { logEvent } from "../observability";
 import {
@@ -196,6 +196,12 @@ export async function reserveAcceptedWorkspaceSession(
   }
 }
 
+/**
+ * Binds an admitted run to the chat's Workspace. `claim` reserves the session now; `defer` leaves the reservation to a
+ * successor's activation; `claim_or_wait` reserves it unless the session is only held in passing
+ * (`WORKSPACE_HELD_IN_PASSING`), and then leaves it to the activation too. True when the run waits for its Workspace
+ * that way. A refused reservation writes nothing (`reserveAcceptedWorkspaceSession`), so the admission goes on.
+ */
 export async function insertAcceptedWorkspaceRunBinding(
   tx: Prisma.TransactionClient,
   input: PreparingRunAdmissionInput,
@@ -204,8 +210,8 @@ export async function insertAcceptedWorkspaceRunBinding(
     runId: string;
     userMessageId: string;
   }>,
-  deferSessionClaim = false
-): Promise<void> {
+  sessionClaim: "claim" | "claim_or_wait" | "defer" = "claim"
+): Promise<boolean> {
   const plan = input.workspaceAdmissionPlan;
   // An accepted run writes its Workspace choice back to the chat's switch,
   // except a scheduled task's run: it never changes an existing chat's switch,
@@ -221,7 +227,7 @@ export async function insertAcceptedWorkspaceRunBinding(
         where: { id: input.chatId }
       });
     }
-    return;
+    return false;
   }
   assertWorkspaceAdmissionShape(input, plan);
   if (
@@ -238,7 +244,8 @@ export async function insertAcceptedWorkspaceRunBinding(
   if (!policy?.enabled || policy.version !== plan.policyRevision) {
     throw new WorkspaceRunConflictError("workspace_disabled");
   }
-  if (deferSessionClaim) {
+  let waits = false;
+  if (sessionClaim === "defer") {
     await tx.$queryRaw`SELECT "id" FROM "WorkspaceSession" WHERE "chatId" = ${input.chatId} FOR UPDATE`;
     const existing = await tx.workspaceSession.findUnique({ where: { chatId: input.chatId } });
     if (!input.workspaceFollowup || !existing || existing.id !== plan.sessionId ||
@@ -247,7 +254,14 @@ export async function insertAcceptedWorkspaceRunBinding(
       throw new WorkspaceRunConflictError("workspace_busy");
     }
   } else {
-    await reserveAcceptedWorkspaceSession(tx, plan);
+    try {
+      await reserveAcceptedWorkspaceSession(tx, plan);
+    } catch (error) {
+      // The session matched this run's plan and is only handing the previous answer's Workspace over: the run waits
+      // for it as a successor instead of refusing the message (operator decision 2026-12-09).
+      if (sessionClaim !== "claim_or_wait" || !input.workspaceFollowup || !workspaceHeldInPassing(error)) throw error;
+      waits = true;
+    }
   }
   await tx.workspaceRunBinding.create({
     data: {
@@ -272,6 +286,7 @@ export async function insertAcceptedWorkspaceRunBinding(
       where: { id: input.chatId }
     });
   }
+  return waits;
 }
 
 async function insertRunPdfAdmissions(
@@ -561,7 +576,10 @@ export async function admitPreparingRunWithClient(
         await tx.chat.update({ data: { computerCwd: input.chatComputer?.cwd ?? null, computerDeviceId: input.chatComputer?.deviceId ?? null },
           where: { id: input.chatId } });
       }
-      const workspaceFollowup = await prepareWorkspaceFollowupAdmission(tx, input);
+      // A successor behind the active run waits from the start; one after a settled run waits only if its Workspace
+      // reservation below meets the Workspace held in passing.
+      const workspaceWait = await prepareWorkspaceFollowupAdmission(tx, input);
+      let workspaceFollowup = workspaceWait?.waitsFor === "predecessor" ? workspaceWait : null;
 
       let assistantMessageId: string;
       let userMessageId: string;
@@ -872,11 +890,15 @@ export async function admitPreparingRunWithClient(
         await recordUsageMessageAdmission(tx, { at: run.createdAt, userId: input.userId });
       }
       await insertAdmittedRunFollowups(tx, input, run.id);
-      await insertAcceptedWorkspaceRunBinding(tx, input, {
+      const waitsForWorkspace = await insertAcceptedWorkspaceRunBinding(tx, input, {
         assistantMessageId,
         runId: run.id,
         userMessageId
-      }, Boolean(workspaceFollowup));
+      }, workspaceFollowup ? "defer" : workspaceWait ? "claim_or_wait" : "claim");
+      if (waitsForWorkspace) {
+        await tx.modelRun.update({ data: { workspaceWaitPending: true }, where: { id: run.id } });
+        workspaceFollowup = workspaceWait;
+      }
 
       await insertAcceptedMcpRunBindings(tx, {
         bindings: input.mcpBindings ? [...input.mcpBindings] : undefined,
@@ -1132,8 +1154,8 @@ export async function activateWorkspaceFollowupWithClient(
       throw new WorkspaceFollowupError("workspace_followup_invalid");
     }
     if (!run.workspaceWaitPending) return created;
-    if (job.deadlineAt <= new Date()) throw new WorkspaceFollowupError("workspace_followup_expired");
-    if (!predecessorReleasesSuccessor(job.predecessor)) throw new WorkspaceFollowupError("workspace_followup_predecessor_failed");
+    if (job.deadlineAt <= new Date()) throw followupExpired(job.snapshot);
+    if (!followupReleased(job)) throw new WorkspaceFollowupError("workspace_followup_predecessor_failed");
     // The successor continues only the chat it was admitted in: any branch change moves the leaf off its answer.
     const chat = await tx.chat.findUniqueOrThrow({
       select: { activeLeafMessageId: true, folderId: true, memoryMode: true, userId: true },

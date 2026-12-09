@@ -22,7 +22,7 @@ import { isChatPdfPolicyUnavailableError, chatPdfFingerprint } from "../uploads/
 import { ChatPdfPreparationError } from "../uploads/chatPdfCore";
 import { chatPdfRunSnapshot } from "../uploads/chatPdfRunContinuation";
 import { acceptedRunSnapshot, type AcceptedRunSnapshot } from "./acceptedRunSnapshot";
-import { WorkspaceFollowupError } from "./workspaceFollowupPersistence";
+import { WORKSPACE_FOLLOWUP_PREVIOUS_RUN, WorkspaceFollowupError, workspaceHeldInPassing } from "./workspaceFollowupPersistence";
 import { WorkspaceSecretError } from "../workspace/secrets/validation";
 import type { PreparingRunAdmissionResponse } from "../../contracts/runs";
 import type { UsageLimitRefusalResponse } from "../../contracts/usageLimits";
@@ -613,6 +613,33 @@ async function admittedPdfResponse(deps: RunHandlerDeps, created: CreatedRun, us
     ...serializeRunOutcome(run) }, { status: 202, headers: { "Cache-Control": "no-store" } });
 }
 
+/** How long a Regenerate waits on the server for a Workspace held in passing, and between its attempts (operator decision 2026-12-09). */
+export const REGENERATE_WORKSPACE_WAIT_MS = 15_000;
+export const REGENERATE_WORKSPACE_RETRY_MS = 1_000;
+
+/**
+ * Admits a Regenerate, trying again for a short while when the chat's Workspace is only held in passing (the previous
+ * answer's files still exported, its operation closing), then refusing as before. Each attempt is its own admission
+ * transaction, so the wait holds no lock; the request's end stops it.
+ */
+async function admitWhileWorkspaceInPassing<T>(signal: AbortSignal, admit: () => Promise<T>): Promise<T> {
+  const until = Date.now() + REGENERATE_WORKSPACE_WAIT_MS;
+  for (;;) {
+    try {
+      return await admit();
+    } catch (error) {
+      const remaining = until - Date.now();
+      if (!workspaceHeldInPassing(error) || remaining <= 0 || signal.aborted) throw error;
+      await new Promise<void>((resolve) => {
+        const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
+        const timer = setTimeout(done, Math.min(REGENERATE_WORKSPACE_RETRY_MS, remaining));
+        signal.addEventListener("abort", done, { once: true });
+      });
+      if (signal.aborted) throw error;
+    }
+  }
+}
+
 export function createSendMessageHandler(deps: RunHandlerDeps) {
   return protectRunHandler("send", async function POST(
     request: Request,
@@ -709,7 +736,8 @@ export function createSendMessageHandler(deps: RunHandlerDeps) {
       chatId: chat.id, since: new Date(Date.now() - activeRunGateWindowMs), userId: auth.userId
     });
     // A scheduled send never waits behind a retiring Workspace run: the chat counts as busy.
-    const predecessorRunId = deps.workspaceFollowup && !deps.scheduledOccurrence && activeRun?.answerComplete &&
+    const followsUp = Boolean(deps.workspaceFollowup) && !deps.scheduledOccurrence;
+    const predecessorRunId = followsUp && activeRun?.answerComplete &&
       !activeRun.workspaceWaitPending && activeRun.assistantMessageId === chat.activeLeafMessageId ? activeRun.id : null;
     if (activeRun && !predecessorRunId) {
       return Response.json({ error: "active_run_in_progress", run: {
@@ -789,11 +817,15 @@ export function createSendMessageHandler(deps: RunHandlerDeps) {
     const nativeEntry = { ...(approvalId ? { approvalId } : {}), ...(deps.connectorTurn ? { connectorTurn: deps.connectorTurn } : {}),
       ...(userRequest ? {} : { userRequest: false as const }) };
     const followupSnapshot = () => ({ ...acceptedRunSnapshot(preparedData), native: nativeEntry });
+    // With no answer running, the previous answer may still hand its Workspace over (its files exported, its operation
+    // closing): admission then keeps the message waiting for it instead of refusing it (operator decision 2026-12-09).
+    const waitsBehind = predecessorRunId ??
+      (followsUp && !activeRun && preparedData.workspaceAdmissionPlan ? WORKSPACE_FOLLOWUP_PREVIOUS_RUN : null);
     let created: CreatedRun;
     try {
       created = await deps.repository.createRun({
-        ...(predecessorRunId ? { workspaceFollowup: {
-          admissionKey, predecessorRunId, snapshot: followupSnapshot()
+        ...(waitsBehind ? { workspaceFollowup: {
+          admissionKey, predecessorRunId: waitsBehind, snapshot: followupSnapshot()
         } } : {}),
         ...deferredPdfInput(preparedData, admissionKey, undefined, nativeEntry),
         ...(preparedData.assistant ? { assistant: preparedData.assistant } : {}),
@@ -1041,7 +1073,7 @@ export function createRegenerateModelRunHandler(deps: RunHandlerDeps) {
     if (researchRefusal) return researchRefusal;
     let created: CreatedRun;
     try {
-      created = await deps.repository.createRegenerationRun({
+      created = await admitWhileWorkspaceInPassing(request.signal, () => deps.repository.createRegenerationRun({
         ...deferredPdfInput(preparedData, admissionKey, source.assistantMessage?.id, {
           ...(deps.connectorTurn ? { connectorTurn: deps.connectorTurn } : {}),
           ...(preparation.provenance.userRequest ? {} : { userRequest: false as const }) }),
@@ -1076,7 +1108,7 @@ export function createRegenerateModelRunHandler(deps: RunHandlerDeps) {
         signal: request.signal,
         userId: auth.userId,
         userMessageId: source.userMessage.id
-      });
+      }));
     } catch (error) {
       const duplicate = await deps.chatPdf?.findAdmission(admissionKey, auth.userId);
       if (duplicate) { deps.chatPdf?.kick(); return Response.json(duplicate, { status: 202, headers: { "Cache-Control": "no-store" } }); }

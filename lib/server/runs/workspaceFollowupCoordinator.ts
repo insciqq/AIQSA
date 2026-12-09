@@ -4,7 +4,8 @@ import { observedFailure } from "../providers/providerObservability";
 import type { ActiveRunControllerRegistry } from "./activeRunControllerRegistry";
 import { WorkspaceRunConflictError } from "./runRepositoryContract";
 import {
-  predecessorReleasesSuccessor, WorkspaceFollowupError, type createWorkspaceFollowupRepository, type WorkspaceFollowupClaim
+  followupExpired, followupReleased, followupWaitsForWorkspace, WORKSPACE_HELD_IN_PASSING, WorkspaceFollowupError,
+  type createWorkspaceFollowupRepository, type WorkspaceFollowupClaim
 } from "./workspaceFollowupPersistence";
 
 type Repository = ReturnType<typeof createWorkspaceFollowupRepository>;
@@ -13,20 +14,34 @@ type Repository = ReturnType<typeof createWorkspaceFollowupRepository>;
 export const WORKSPACE_FOLLOWUP_BUSY_RETRY_MS = 1_000;
 
 /**
- * Refusals of the successor's own Workspace reservation that only mean the chat's run operation is in passing: its
- * last run is leaving (the operation closes, then settles) or has just left it held (`workspaceJoinRefusal`).
+ * Refusals of the successor's own Workspace reservation that only mean the chat's Workspace is in passing: the
+ * previous answer's files are still exported, its last run is leaving (the operation closes, then settles, a lapsed
+ * closing included as before) or has just left it held (`workspaceJoinRefusal`).
  */
 const WORKSPACE_OPERATION_IN_PASSING: ReadonlySet<string> = new Set([
-  "workspace_busy_join_closing", "workspace_busy_join_no_active_run", "workspace_busy_join_no_attachment"
+  ...WORKSPACE_HELD_IN_PASSING, "workspace_busy_join_closing_lapsed", "workspace_busy_join_no_active_run",
+  "workspace_busy_join_no_attachment"
 ]);
+
+function workspaceBusy(error: unknown): error is WorkspaceRunConflictError {
+  return error instanceof WorkspaceRunConflictError && error.code === "workspace_busy";
+}
 
 /**
  * A transient refusal: the activation is tried again, never failed, and its admission's deadline bounds the retries
- * (`workspace_followup_expired`). Every other refusal, a failed session included, still fails the successor visibly.
+ * (`followupExpired`). Every other refusal, a failed session included, still fails the successor visibly.
  */
 function workspaceBusyForNow(error: unknown): boolean {
-  return error instanceof WorkspaceRunConflictError && error.code === "workspace_busy" &&
-    error.reason !== undefined && WORKSPACE_OPERATION_IN_PASSING.has(error.reason);
+  return workspaceBusy(error) && error.reason !== undefined && WORKSPACE_OPERATION_IN_PASSING.has(error.reason);
+}
+
+/**
+ * The code a successor fails with: its own, or for one that waited only for the Workspace, a Workspace that is busy
+ * for another reason is the busy Workspace it would have been refused with (`workspace_busy`).
+ */
+function followupFailure(error: unknown, waitsForWorkspace: boolean): WorkspaceFollowupError {
+  if (error instanceof WorkspaceFollowupError) return error;
+  return new WorkspaceFollowupError(waitsForWorkspace && workspaceBusy(error) ? "workspace_busy" : "workspace_followup_interrupted");
 }
 
 function pause(ms: number, signal: AbortSignal): Promise<void> {
@@ -81,13 +96,13 @@ export function createWorkspaceFollowupCoordinator(deps: WorkspaceFollowupCoordi
       }, (error: unknown) => { report(error, "heartbeat"); lease.abort(); }).finally(() => { renewal = null; });
     }), 10_000);
     timer.unref?.();
+    let waitsForWorkspace = false;
     try {
       const loaded = await deps.repository.load(claim);
       if (!loaded) throw new WorkspaceFollowupError("workspace_followup_unavailable");
-      if (loaded.modelRun.workspaceWaitPending && loaded.deadlineAt <= new Date()) {
-        throw new WorkspaceFollowupError("workspace_followup_expired");
-      }
-      if (!predecessorReleasesSuccessor(loaded.predecessor)) throw new WorkspaceFollowupError("workspace_followup_predecessor_failed");
+      waitsForWorkspace = followupWaitsForWorkspace(loaded.snapshot);
+      if (loaded.modelRun.workspaceWaitPending && loaded.deadlineAt <= new Date()) throw followupExpired(loaded.snapshot);
+      if (!followupReleased(loaded)) throw new WorkspaceFollowupError("workspace_followup_predecessor_failed");
       signal.throwIfAborted();
       await deps.continueRun({ claim, loaded, releaseRegistry: registration.release, signal });
     } catch (error) {
@@ -100,8 +115,7 @@ export function createWorkspaceFollowupCoordinator(deps: WorkspaceFollowupCoordi
       }
       report(error, "process");
       // Stop owns its cancellation transaction; a lost lease grants no writes.
-      if (!signal.aborted) await deps.fail(claim, error instanceof WorkspaceFollowupError ? error
-        : new WorkspaceFollowupError("workspace_followup_interrupted"));
+      if (!signal.aborted) await deps.fail(claim, followupFailure(error, waitsForWorkspace));
     } finally {
       clearInterval(timer);
       await renewal;

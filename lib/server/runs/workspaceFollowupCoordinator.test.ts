@@ -23,6 +23,11 @@ function fixture() {
   return { claim, coordinator: createWorkspaceFollowupCoordinator(deps), deps, loaded };
 }
 
+/** A successor admitted after its predecessor settled: it waits only for the Workspace (`storeWorkspaceFollowupAdmission`). */
+function workspaceOnly(loaded: WorkspaceFollowupLoaded): WorkspaceFollowupLoaded {
+  return { ...loaded, snapshot: { version: 1, waitsForWorkspace: true } } as WorkspaceFollowupLoaded;
+}
+
 afterEach(() => {
   for (const id of registry.ids()) if (id.startsWith("waiting-test-")) registry.abort(id);
   vi.useRealTimers();
@@ -93,6 +98,61 @@ describe("Workspace follow-up coordinator", () => {
     vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", "workspace_busy_session_failed"));
     await coordinator.runOne();
     expect(deps.fail).toHaveBeenCalledWith(claim, expect.objectContaining({ code: "workspace_followup_interrupted" }));
+  });
+
+  it.each(["workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing", "workspace_busy_join_closing_lapsed"])(
+    "keeps a successor waiting while the previous answer's files are still handed over (%s)", async (reason) => {
+      vi.useFakeTimers();
+      for (const waitsForWorkspace of [false, true]) {
+        const { claim, coordinator, deps, loaded } = fixture();
+        vi.mocked(deps.repository.load).mockResolvedValue(waitsForWorkspace ? workspaceOnly(loaded) : loaded);
+        vi.mocked(deps.repository.claim).mockReset().mockResolvedValueOnce(claim).mockResolvedValueOnce(claim).mockResolvedValue(null);
+        vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", reason))
+          .mockResolvedValueOnce(undefined);
+        const first = coordinator.runOne();
+        await vi.advanceTimersByTimeAsync(WORKSPACE_FOLLOWUP_BUSY_RETRY_MS);
+        expect(await first).toBe(true);
+        expect(deps.fail).not.toHaveBeenCalled();
+        // Once the session is free, the next claim starts the waiting run.
+        expect(await coordinator.runOne()).toBe(true);
+        expect(deps.continueRun).toHaveBeenCalledTimes(2);
+        expect(deps.fail).not.toHaveBeenCalled();
+      }
+    });
+
+  it("starts a run that waited only for the Workspace whatever its settled predecessor's outcome", async () => {
+    for (const predecessor of [{ errorPayload: null, status: "cancelled" },
+      { errorPayload: { code: "workspace_output_export_failed", message: "failed" }, status: "error" }]) {
+      const { coordinator, deps, loaded } = fixture();
+      vi.mocked(deps.repository.load).mockResolvedValue({ ...workspaceOnly(loaded), predecessor } as WorkspaceFollowupLoaded);
+      await coordinator.runOne();
+      expect(deps.continueRun).toHaveBeenCalledOnce();
+      expect(deps.fail).not.toHaveBeenCalled();
+    }
+  });
+
+  it("ends a run that waited only for the Workspace as workspace_busy when the Workspace stays held past the bound", async () => {
+    const { claim, coordinator, deps, loaded } = fixture();
+    vi.mocked(deps.repository.load).mockResolvedValue({ ...workspaceOnly(loaded), deadlineAt: new Date(Date.now() - 1) });
+    await coordinator.runOne();
+    expect(deps.continueRun).not.toHaveBeenCalled();
+    expect(deps.fail).toHaveBeenCalledExactlyOnceWith(claim, expect.objectContaining({ code: "workspace_busy" }));
+  });
+
+  it("fails a run that waited only for the Workspace as workspace_busy when another holder takes it", async () => {
+    for (const reason of ["workspace_busy_join_not_run_operation", "workspace_busy_join_export_lapsed", "workspace_busy_open_work",
+      "workspace_busy_session_failed"]) {
+      const { claim, coordinator, deps, loaded } = fixture();
+      vi.mocked(deps.repository.load).mockResolvedValue(workspaceOnly(loaded));
+      vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", reason));
+      await coordinator.runOne();
+      expect(deps.fail).toHaveBeenCalledExactlyOnceWith(claim, expect.objectContaining({ code: "workspace_busy" }));
+    }
+    // A successor behind an active run keeps today's code.
+    const { claim, coordinator, deps } = fixture();
+    vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", "workspace_busy_join_not_run_operation"));
+    await coordinator.runOne();
+    expect(deps.fail).toHaveBeenCalledExactlyOnceWith(claim, expect.objectContaining({ code: "workspace_followup_interrupted" }));
   });
 
   it("leaves explicit Stop to the cancellation writer", async () => {

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import { activeModelRunStatuses, json } from "./prismaRepositoryShared";
-import { ActiveRunConflictError, type PreparingRunAdmissionInput, type PreparingRunAdmissionResult } from "./runRepositoryContract";
+import {
+  ActiveRunConflictError, WorkspaceRunConflictError, type PreparingRunAdmissionInput, type PreparingRunAdmissionResult
+} from "./runRepositoryContract";
 
 export const WORKSPACE_FOLLOWUP_WAIT_MS = 120_000;
 export const WORKSPACE_FOLLOWUP_LEASE_MS = 30_000;
@@ -9,17 +11,50 @@ export const WORKSPACE_FOLLOWUP_LEASE_MS = 30_000;
 export class WorkspaceFollowupError extends Error {
   constructor(readonly code: "workspace_followup_invalid" | "workspace_followup_unavailable" |
     "workspace_followup_expired" | "workspace_followup_predecessor_failed" | "workspace_followup_interrupted" |
-    "context_compaction_policy_retired") {
+    "context_compaction_policy_retired" | "workspace_busy") {
     super(code);
     this.name = "WorkspaceFollowupError";
   }
 }
+
+/**
+ * Refusals of a run's Workspace reservation that only mean the chat's previous run is still handing its Workspace
+ * over (operator decision 2026-12-09, after 409s for messages sent right after an answer): its files are still being
+ * exported, under a live export lease or a live export operation, or its run operation is closing. A send waits for
+ * them as a successor (`prepareWorkspaceFollowupAdmission`) and a Regenerate briefly on the server
+ * (`lib/server/runs/handlers.ts`). Every other refusal (maintenance, Reset, continuation, idle stop, deletion, open work,
+ * an active main run, a failed session) refuses the message as before, and so does a hold whose lease lapsed: its
+ * takeover waits for every run of the chat, a waiting one included (`workspaceJoinRefusal`).
+ */
+export const WORKSPACE_HELD_IN_PASSING: ReadonlySet<string> = new Set([
+  "workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing"
+]);
+
+/** Whether a reservation was refused only because the chat's Workspace is held in passing (`WORKSPACE_HELD_IN_PASSING`). */
+export function workspaceHeldInPassing(error: unknown): boolean {
+  const conflict = error instanceof WorkspaceRunConflictError ||
+    (error instanceof Error && error.name === "WorkspaceRunConflictError") ? error as WorkspaceRunConflictError : null;
+  return conflict?.code === "workspace_busy" && conflict.reason !== undefined && WORKSPACE_HELD_IN_PASSING.has(conflict.reason);
+}
+
+/**
+ * The predecessor a send names when the chat had no active run: admission waits behind the chat's previous main-agent
+ * run, and only while the Workspace is held in passing (`WorkspaceFollowupAdmission.waitsFor`).
+ */
+export const WORKSPACE_FOLLOWUP_PREVIOUS_RUN = "previous";
 
 export type WorkspaceFollowupClaim = Readonly<{ claimToken: string; runId: string; userId: string }>;
 export type WorkspaceFollowupAdmission = Readonly<{
   admissionKey: string;
   predecessorRunId: string;
   snapshot: unknown;
+  /**
+   * `predecessor`: the run waits behind its chat's active run, whose answer is shown, and starts only as that run
+   * releases it (`predecessorReleasesSuccessor`). `workspace`: the predecessor had settled when the message came, so
+   * the run waits only while the chat's Workspace is held in passing, whatever that run's outcome; admission decides at
+   * the reservation whether it waits at all (`insertAcceptedWorkspaceRunBinding`).
+   */
+  waitsFor: "predecessor" | "workspace";
 }>;
 
 /**
@@ -36,8 +71,27 @@ export function predecessorReleasesSuccessor(predecessor: Readonly<{ errorPayloa
     (payload as Record<string, unknown>).code === "workspace_session_lost";
 }
 
+/** The stored snapshot's mark of a successor that waits only for the Workspace (`WorkspaceFollowupAdmission.waitsFor`). */
+const WAITS_FOR_WORKSPACE = "waitsForWorkspace";
+
+/** Whether a stored successor waits only for its chat's Workspace held in passing, not for its predecessor. */
+export function followupWaitsForWorkspace(snapshot: unknown): boolean {
+  return typeof snapshot === "object" && snapshot !== null && (snapshot as Record<string, unknown>)[WAITS_FOR_WORKSPACE] === true;
+}
+
+/** Whether a stored successor may start: one that waits only for the Workspace never depends on its predecessor's outcome. */
+export function followupReleased(job: Readonly<{ predecessor: Readonly<{ errorPayload: unknown; status: string }>; snapshot: unknown }>): boolean {
+  return followupWaitsForWorkspace(job.snapshot) || predecessorReleasesSuccessor(job.predecessor);
+}
+
+/** The failure of a successor whose wait ran out: one that waited only for the Workspace found it still busy. */
+export function followupExpired(snapshot: unknown): WorkspaceFollowupError {
+  return new WorkspaceFollowupError(followupWaitsForWorkspace(snapshot) ? "workspace_busy" : "workspace_followup_expired");
+}
+
 /** The caller holds the chat lock. Acceptance permits one waiting successor,
- * never another executor. A completed predecessor takes the ordinary path. */
+ * never another executor. A completed predecessor takes the ordinary path,
+ * unless its Workspace is still held in passing (`waitsFor: "workspace"`). */
 export async function prepareWorkspaceFollowupAdmission(
   tx: Prisma.TransactionClient, input: PreparingRunAdmissionInput
 ): Promise<WorkspaceFollowupAdmission | null> {
@@ -56,6 +110,14 @@ export async function prepareWorkspaceFollowupAdmission(
   if (input.admissionKind !== "NORMAL_SEND" || !/^[a-f0-9]{64}$/u.test(followup.admissionKey)) {
     throw new WorkspaceFollowupError("workspace_followup_invalid");
   }
+  if (followup.predecessorRunId === WORKSPACE_FOLLOWUP_PREVIOUS_RUN) {
+    if (active.length) throw new ActiveRunConflictError();
+    const [previous] = await tx.modelRun.findMany({
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true }, take: 1,
+      where: { chatId: input.chatId, subagentTurnId: null }
+    });
+    return previous ? workspaceOnlyWait(tx, input, { ...followup, predecessorRunId: previous.id }) : null;
+  }
   const [previous] = await tx.$queryRaw<Array<{
     answerCompletedAt: Date | null;
     assistantMessageId: string | null;
@@ -73,11 +135,25 @@ export async function prepareWorkspaceFollowupAdmission(
     active.some((run) => run.id !== followup.predecessorRunId)) {
     throw new ActiveRunConflictError();
   }
-  if (previous.status === "complete") return null;
+  if (previous.status === "complete") return workspaceOnlyWait(tx, input, followup);
   if (!active.some((run) => run.id === followup.predecessorRunId)) {
     throw new WorkspaceFollowupError("workspace_followup_predecessor_failed");
   }
-  return followup;
+  return { ...followup, waitsFor: "predecessor" };
+}
+
+/**
+ * A send after its predecessor settled may wait only for a Workspace held in passing: it needs a Workspace to reserve,
+ * and no run of the chat, a background sub-agent's included, may be active, since a waiting run stands beside none but
+ * a predecessor whose answer is complete (`check_workspace_followup_ownership`). Otherwise it takes the ordinary path.
+ */
+async function workspaceOnlyWait(
+  tx: Prisma.TransactionClient, input: PreparingRunAdmissionInput,
+  followup: Readonly<{ admissionKey: string; predecessorRunId: string; snapshot: unknown }>
+): Promise<WorkspaceFollowupAdmission | null> {
+  if (!input.workspaceAdmissionPlan) return null;
+  const running = await tx.modelRun.count({ where: { chatId: input.chatId, status: { in: activeModelRunStatuses } } });
+  return running > 0 ? null : { ...followup, waitsFor: "workspace" };
 }
 
 export async function storeWorkspaceFollowupAdmission(
@@ -87,7 +163,9 @@ export async function storeWorkspaceFollowupAdmission(
   await tx.workspaceFollowup.create({ data: {
     admissionKey: input.admissionKey, admissionResult: json(created), chatId,
     deadlineAt: new Date(Date.now() + WORKSPACE_FOLLOWUP_WAIT_MS), modelRunId: created.runId,
-    predecessorRunId: input.predecessorRunId, snapshot: json(input.snapshot)
+    predecessorRunId: input.predecessorRunId,
+    snapshot: json(input.waitsFor === "workspace"
+      ? { ...(input.snapshot as Record<string, unknown>), [WAITS_FOR_WORKSPACE]: true } : input.snapshot)
   } });
 }
 
