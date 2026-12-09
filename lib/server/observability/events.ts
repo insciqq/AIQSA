@@ -84,6 +84,8 @@ type ProviderFields = ProviderIdentity & CaughtError & Readonly<{
   stream_drop?: "truncated" | "error_event" | "response_failed" | "reset" | "inconsistent";
   /** The provider's own error identity from providerErrorCodes.json; any other is `other`. */
   provider_error_code?: string;
+  /** The parameter the provider named as rejected: a field path (`[A-Za-z0-9_.[\]]`, at most 128), else `other`. */
+  provider_error_param?: string;
   /** A timed-out stream's progress: milliseconds since its last byte and last parsed event, and whether an event arrived. */
   last_byte_ms?: number; last_event_ms?: number; response_started?: boolean;
   /** A round completed with neither text nor a call (`providers/emptyAnswer.ts`): its step kinds joined by `+` (or
@@ -168,7 +170,7 @@ export type EventFields = {
   run_accepted: Readonly<{ run_id: string; kind: "send" | "regenerate"; preparation: "ready" | "pdf";
     workspace_requested?: boolean; workspace_reason?: "connector" | "installation_disabled" | "model_no_tools" | "user_declined" | "unknown" }>;
   run_preparation: CaughtError & Readonly<{ run_id: string; stage: "preparing"; outcome: PreparationOutcome; duration_ms?: number; code?: string }>;
-  run_execution: ProviderIdentity & CaughtError & Readonly<{ run_id: string; stage: "dispatch" | "execution" | "completion" | "first_output"; outcome: OperationOutcome; duration_ms?: number; after?: "dispatch" | "tools"; code?: string; provider_code?: string; reason?: Reason; abort_source?: "stop" | "workspace_deadline" | "provider_deadline" | "unknown"; timeout_ms?: number; prisma_code?: string; db_failure?: DatabaseFailureKind; httpStatus?: number; provider_error_code?: string }>;
+  run_execution: ProviderIdentity & CaughtError & Readonly<{ run_id: string; stage: "dispatch" | "execution" | "completion" | "first_output"; outcome: OperationOutcome; duration_ms?: number; after?: "dispatch" | "tools"; code?: string; provider_code?: string; reason?: Reason; abort_source?: "stop" | "workspace_deadline" | "provider_deadline" | "unknown"; timeout_ms?: number; prisma_code?: string; db_failure?: DatabaseFailureKind; httpStatus?: number; provider_error_code?: string; provider_error_param?: string }>;
   run_persistence: Readonly<{ run_id: string; stage: "complete" | "fail" | "cancel" | "preparation"; outcome: "confirmed" | "not_applied" | "unconfirmed"; prisma_code?: string; db_failure?: DatabaseFailureKind; duration_ms?: number; lock_wait_ms?: number }>;
   /** A timed transaction that held its rows past the slow bound: warn, error past the foreground budget. */
   db_transaction: Readonly<{

@@ -72,14 +72,58 @@ export function markProviderErrorCode<T>(error: T, code: string | null): T {
   return error;
 }
 
-/** Marks the failure with the identity of one provider error record. */
-export function markProviderErrorDetail<T>(error: T, detail: unknown): T {
-  return markProviderErrorCode(error, providerErrorCodeOf(detail));
+/**
+ * The parameter a provider error record names as rejected (OpenAI's `param`), reduced for telemetry (audit 2026-12-09:
+ * repeated `invalid_value` rejections whose cause the logs could not name): a field path of ASCII letters, digits, `_`,
+ * `.`, `[` and `]` of at most 128 characters is kept, any other value is `other`, and a record that names none (absent,
+ * null or empty) has none. Never the message or the body.
+ */
+const PROVIDER_ERROR_PARAM_OTHER = "other";
+const paramPattern = /^[A-Za-z0-9_.[\]]{1,128}$/u;
+// Module-private, so no copied or parsed property can pose as a marked parameter.
+const PARAM = Symbol("providerErrorParam");
+
+function reviewedProviderErrorParam(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  return typeof value === "string" && paramPattern.test(value) ? value : PROVIDER_ERROR_PARAM_OTHER;
 }
 
-/** Carries a decoded failure's identity over to the error that re-wraps it. */
+/** The reduced rejected parameter of one provider error record, `other` for a value that is no field path, null when none. */
+export function providerErrorParamOf(detail: unknown): string | null {
+  return reviewedProviderErrorParam(ownValue(detail, "param"));
+}
+
+/** The rejected parameter a decoder marked on a failure, or null. */
+export function providerErrorParam(error: unknown): string | null {
+  try {
+    if (error === null || typeof error !== "object") return null;
+    const descriptor = Object.getOwnPropertyDescriptor(error, PARAM);
+    return descriptor && "value" in descriptor && typeof descriptor.value === "string" ? reviewedProviderErrorParam(descriptor.value) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Names the rejected parameter on the failure like its identity (`markProviderErrorCode`): hidden, the first one wins. */
+function markProviderErrorParam<T>(error: T, param: string | null): T {
+  const value = reviewedProviderErrorParam(param);
+  if (value === null || typeof error !== "object" || error === null || providerErrorParam(error) !== null) return error;
+  try {
+    Object.defineProperty(error, PARAM, { configurable: true, value });
+  } catch {
+    // A frozen foreign value keeps its parameter unmarked.
+  }
+  return error;
+}
+
+/** Marks the failure with the identity and the rejected parameter of one provider error record. */
+export function markProviderErrorDetail<T>(error: T, detail: unknown): T {
+  return markProviderErrorParam(markProviderErrorCode(error, providerErrorCodeOf(detail)), providerErrorParamOf(detail));
+}
+
+/** Carries a decoded failure's identity and rejected parameter over to the error that re-wraps it. */
 export function inheritProviderErrorCode<T>(error: T, source: unknown): T {
-  return markProviderErrorCode(error, providerErrorCode(source));
+  return markProviderErrorParam(markProviderErrorCode(error, providerErrorCode(source)), providerErrorParam(source));
 }
 
 /**

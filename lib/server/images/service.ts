@@ -13,7 +13,8 @@ import type { ModelToolCall, ToolExecutionContext, ToolExecutionResult } from ".
 import { isStoredObjectMissingError, isStoredObjectTooLargeError, type StorageAdapter } from "../uploads/storage";
 import { convertRasterForProvider, ProviderRasterConversionError, providerRasterNeedsConversion } from "../uploads/providerRasterConversion";
 import { animatedGifFrameCount } from "../uploads/imageMetadata";
-import { gifStillFrameForProvider, ProviderImageFrameError, ProviderImageTooLargeError } from "../uploads/providerImageFit";
+import { fitImageForProvider, gifStillFrameForProvider, ProviderImageFrameError, ProviderImageTooLargeError,
+  type FittedProviderImage } from "../uploads/providerImageFit";
 import { animatedGifFrameNote } from "../providers/attachmentPayload";
 import { DIRECT_IMAGE_VIEW_LIMITS } from "../workspace/directImageView";
 import type { ChatFileScope, ChatImagePreview } from "../tools/readChatFile";
@@ -191,10 +192,29 @@ export function createPrismaImageGenerationService(prisma: PrismaClient, storage
             ...(request.workspace ? { inboxIndexPath: request.workspace.inboxIndexPath } : {}) });
           if (body.byteLength > remaining || body.byteLength > (request.modelCapabilities.imageInputLimits?.imageBytes ?? IMAGE_MAX_BYTES)) continue;
         }
+        // Any other earlier image gets the provider fit its own turn gave it (`fittedImageAttachment`), so a later turn
+        // sends the same copy (audit 2026-12-09: an unfitted 7710×4337 PNG is over the patch limit some providers refuse).
+        // A source too large to fit, or one the fit fails on, stays without pixels instead of going unfitted.
+        let size: Readonly<{ height: number; width: number }> | undefined;
+        if (!frames && !providerRasterNeedsConversion(row.mimeType)) {
+          let fitted: FittedProviderImage | null;
+          try {
+            fitted = await fitImageForProvider(stored.body, signal);
+          } catch {
+            signal?.throwIfAborted();
+            continue;
+          }
+          if (fitted) {
+            body = fitted.bytes;
+            mimeType = fitted.mimeType;
+            size = { height: fitted.height, width: fitted.width };
+            if (body.byteLength > remaining || body.byteLength > (request.modelCapabilities.imageInputLimits?.imageBytes ?? IMAGE_MAX_BYTES)) continue;
+          }
+        }
         const encoded = body.toString("base64");
         extra.unshift({ id, kind: "image", status: "ready", byteSize: body.byteLength, fileName: row.fileName,
-          mimeType, metadata: {}, extractedText: null, base64Data: encoded, dataUrl: `data:${mimeType};base64,${encoded}`,
-          ...(imageNote ? { imageNote } : {}) });
+          mimeType, metadata: size ? { image: size } : {}, extractedText: null, base64Data: encoded,
+          dataUrl: `data:${mimeType};base64,${encoded}`, ...(imageNote ? { imageNote } : {}) });
         remaining -= body.byteLength;
       }
       const visible = (attachments: readonly ProviderAttachment[]) => attachments

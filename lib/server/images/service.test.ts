@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { crc32, deflateSync } from "node:zlib";
 import { Prisma, type PrismaClient } from "@prisma/client";
 import sharp from "sharp";
 import { mixedToolsImagePlan } from "@/tests/support/openRouterTools";
@@ -15,11 +16,25 @@ import { toolResultOutputText } from "../engine/toolResults";
 import { createHeldResultImages } from "../tools/heldResultImages";
 import { GENERATED_IMAGE_SEEN_NOTE, GENERATED_IMAGE_UNSEEN_NOTE } from "../tools/imageGeneration";
 import { createDirectImageBudget } from "../workspace/directImageView";
+import { loadProviderAttachments } from "../runs/runAttachmentMaterialization";
+import type { RunAttachmentRecord } from "../runs/runRepositoryContract";
 import { StoredObjectTooLargeError, type StorageAdapter } from "../uploads/storage";
 
 const access = vi.hoisted(() => ({ value: null as ChatAccess | null }));
 vi.mock("../chats/access", () => ({ resolveChatAccess: vi.fn(async () => access.value) }));
 vi.mock("../providers/credentialSecrets", () => ({ decryptProviderCredentialSecret: vi.fn(() => "fixture-secret") }));
+// The real provider fit, counted, unless a test makes it fail the way a decoder does or gives the copy it returns.
+const fitFault = vi.hoisted(() => ({ value: null as Error | null }));
+const fitCopy = vi.hoisted(() => ({ value: null as { bytes: Buffer; height: number; mimeType: string; width: number } | null }));
+const fitCalls = vi.hoisted(() => ({ count: 0 }));
+vi.mock("../uploads/providerImageFit", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../uploads/providerImageFit")>();
+  return { ...actual, fitImageForProvider: vi.fn(async (...args: Parameters<typeof actual.fitImageForProvider>) => {
+    fitCalls.count += 1;
+    if (fitFault.value) throw fitFault.value;
+    return fitCopy.value ?? actual.fitImageForProvider(...args);
+  }) };
+});
 // The real preview, unless a test makes it fail the way a decoder or the time limit does.
 const previewFault = vi.hoisted(() => ({ value: null as Error | null }));
 vi.mock("./rasterPreview", async (importOriginal) => {
@@ -843,5 +858,104 @@ describe("the image a call made, shown to the answer model with that call's resu
       expect(projected(result, held.images).images).toBeUndefined();
       expect(made.fetchFn).not.toHaveBeenCalled();
     }
+  });
+});
+
+describe("an earlier image fitted for the provider like an image of the current message", () => {
+  beforeEach(() => { access.value = personal; fitFault.value = null; fitCopy.value = null; fitCalls.count = 0; });
+
+  const sha = (body: Buffer) => createHash("sha256").update(body).digest("hex");
+  const sentBytes = (attachment: ProviderAttachment) => Buffer.from(attachment.dataUrl!.split(",")[1]!, "base64");
+  const patches = (width: number, height: number) => Math.ceil(width / 32) * Math.ceil(height / 32);
+  const vision = request([], []).modelCapabilities;
+  /** What the current message's own materialization sends for this upload on its turn. */
+  async function turnOne(id: string, body: Buffer, mimeType: string): Promise<ProviderAttachment> {
+    const record: RunAttachmentRecord = { byteSize: body.length, checksum: null, extractedText: null, fileName: `${id}.png`, id,
+      kind: "image", metadata: {}, mimeType, processingErrorCode: null, status: "ready", storageKey: `key-${id}` };
+    const [sent] = await loadProviderAttachments({ repository: { loadAttachments: vi.fn(async () => [record]) },
+      storage: { getObject: vi.fn(async () => ({ body, contentType: mimeType })) } }, USER, [id],
+    { capabilities: vision, limits: { maxCount: 20, maxEncodedBytes: 50_000_000, maxMaterializedBytes: 50_000_000, readConcurrency: 2 } });
+    return sent!;
+  }
+  /** A PNG whose header alone names its size: enough for the fit to measure it, nothing to decode. */
+  function headerOnlyPng(width: number, height: number): Buffer {
+    const chunk = (type: string, data: Buffer) => {
+      const typed = Buffer.concat([Buffer.from(type, "ascii"), data]);
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(data.length);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(typed) >>> 0);
+      return Buffer.concat([length, typed, crc]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header[8] = 8;
+    header[9] = 2;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
+      chunk("IDAT", deflateSync(Buffer.alloc(64))), chunk("IEND", Buffer.alloc(0))]);
+  }
+
+  it("sends a 7710×4337 PNG from an earlier message at the size and bytes its own turn sent", { timeout: 60_000 }, async () => {
+    const png = await sharp({ create: { width: 7710, height: 4337, channels: 3, background: "#4a7f3c" } }).png().toBuffer();
+    const first = await turnOne("wide", png, "image/png");
+    const firstSize = await sharp(sentBytes(first)).metadata();
+    expect(patches(firstSize.width!, firstSize.height!)).toBeLessThanOrEqual(30_000);
+    expect(firstSize.width).toBeLessThan(7710);
+
+    const { service } = harness([row("wide", { byteSize: png.length, checksum: sha(png) })], { wide: png });
+    const later = (await service.withConversationPixels(request([], [{ id: "wide", messageId: "m1" }]), USER))
+      .attachments.find((attachment) => attachment.id === "wide")!;
+    expect(later).toMatchObject({ mimeType: first.mimeType, byteSize: first.byteSize, imageProvenance: { role: "earlier_message" } });
+    expect(later.dataUrl).toBe(first.dataUrl);
+    expect(await sharp(sentBytes(later)).metadata()).toMatchObject({ width: firstSize.width, height: firstSize.height, format: "png" });
+    expect(later.metadata).toEqual({ image: { width: firstSize.width, height: firstSize.height } });
+  });
+
+  it("leaves out an earlier image whose source the fit refuses or fails on, never sending it unfitted, and answers on", async () => {
+    // 120 MP: the current message refuses it with a 413 (`PROVIDER_IMAGE_MAX_SOURCE_PIXELS`).
+    const huge = headerOnlyPng(12_000, 10_000);
+    const small = await sharp({ create: { width: 4, height: 4, channels: 3, background: "red" } }).png().toBuffer();
+    await expect(turnOne("huge", huge, "image/png")).rejects.toMatchObject({ code: "attachment_materialization_limit_exceeded", status: 413 });
+    const rows = [row("huge", { byteSize: huge.length, checksum: sha(huge) }), row("small", { byteSize: small.length, checksum: sha(small) })];
+    const references = [{ id: "huge", messageId: "m1" }, { id: "small", messageId: "m2" }];
+    const refused = await harness(rows, { huge, small }).service.withConversationPixels(request([], references), USER);
+    expect(ids(refused)).toEqual(["small"]);
+    expect(system(refused)).toContain('From earlier messages (references, not new uploads): ["small"]');
+
+    // A resize that fails for any other reason leaves the image out the same way.
+    fitFault.value = new Error("fixture_resize_failed");
+    const failed = await harness([row("small", { byteSize: small.length, checksum: sha(small) })], { small })
+      .service.withConversationPixels(request([], [{ id: "small", messageId: "m2" }]), USER);
+    expect(ids(failed)).toEqual([]);
+    expect(system(failed)).toContain("Other image references have no visible pixels in this request.");
+  });
+
+  it("fits each earlier image it reads once, and holds the copy it sends to the byte limits", async () => {
+    const png = await sharp({ create: { width: 4, height: 4, channels: 3, background: "blue" } }).png().toBuffer();
+    const bodies = Object.fromEntries(history(6).map(({ id }) => [id, png]));
+    const { getObject, service } = harness(history(6).map(({ id }) => row(id, { byteSize: png.length, checksum: sha(png) })), bodies);
+    const result = await service.withConversationPixels(request([], history(6)), USER);
+    // The count limit still picks the newest four before anything is read; each of them is read and fitted once.
+    expect(ids(result)).toEqual(["h3", "h4", "h5", "h6"]);
+    expect(getObject).toHaveBeenCalledTimes(4);
+    expect(fitCalls.count).toBe(4);
+
+    // A fitted copy larger than its stored source (a re-encoded, heavily compressed file): the per-image limit holds the copy.
+    fitCopy.value = { bytes: Buffer.alloc(5_000, 7), height: 2, mimeType: "image/png", width: 2 };
+    const limited = (imageBytes: number) => harness([row("photo", { byteSize: png.length, checksum: sha(png) })], { photo: png })
+      .service.withConversationPixels(request([], [{ id: "photo", messageId: "m1" }], { modelCapabilities: { ...vision,
+        imageInputLimits: { imageBytes, imageCount: 20, imagePixels: 100_000_000, payloadBytes: 50_000_000 } } }), USER);
+    expect(ids(await limited(4_999))).toEqual([]);
+    expect((await limited(5_000)).attachments[0]).toMatchObject({ byteSize: 5_000, metadata: { image: { height: 2, width: 2 } },
+      dataUrl: `data:image/png;base64,${fitCopy.value.bytes.toString("base64")}` });
+    // The request's shared image room holds it the same way (`DIRECT_IMAGE_VIEW_LIMITS` without a Workspace).
+    const roomy = { imageBytes: 50_000_000, imageCount: 20, imagePixels: 100_000_000 };
+    const room = (payloadBytes: number) => harness([row("photo", { byteSize: png.length, checksum: sha(png) })], { photo: png })
+      .service.withConversationPixels(request([], [{ id: "photo", messageId: "m1" }], { modelCapabilities: { ...vision,
+        imageInputLimits: { ...roomy, payloadBytes } } }), USER);
+    // Without a Workspace, an earlier image may take three quarters of the half the read_chat_file reserve leaves here.
+    expect(ids(await room(Math.ceil(5_000 / 0.375) - 8))).toEqual([]);
+    expect(ids(await room(Math.ceil(5_000 / 0.375) + 8))).toEqual(["photo"]);
   });
 });
