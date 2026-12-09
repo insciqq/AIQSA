@@ -25,6 +25,10 @@ import { createWorkspaceAvailabilityService } from "./availability";
 import { createPrismaRetentionRepository } from "@/lib/server/retention/prune";
 import { createPrismaChatRepository } from "@/lib/server/chats/prismaRepository";
 import { reconcileWorkspaceAfterRestore, runWorkspaceMaintenance } from "./cleanup";
+import { failurePayload } from "@/lib/server/engine/execution";
+import { createNativeOrphanFinder, reconcileNativeRuns } from "@/lib/server/engine/recovery";
+import { createNativeRunStore } from "@/lib/server/engine/runStore";
+import { createPrismaRunRepository } from "@/lib/server/runs/prismaRepository";
 
 const config = getWorkspaceConfig({
   AIQSA_TEST_MODE: "1",
@@ -750,15 +754,17 @@ describe("Prisma Workspace export lease", () => {
       lastExportErrorCode: null
     });
     expect(settled.exportCompletedAt).toBeInstanceOf(Date);
-    // What a restarted process's recovery reads back of a hand-off (`recoverHandoff`): only a failed export has a code.
-    await expect(repository.exportFailureCode!({ runId: fixture.runId, sessionId: fixture.sessionId })).resolves.toBeNull();
+    // What a restarted process's recovery reads back of a hand-off (`recoverHandoff`): only a failed export has a code, and
+    // a completed one sealed its capture.
+    await expect(repository.storedExport!({ runId: fixture.runId, sessionId: fixture.sessionId }))
+      .resolves.toEqual({ captured: true, failureCode: null });
 
     const retryable = await createFixture({
       exportState: "FAILED",
       lastExportErrorCode: "workspace_output_export_failed"
     });
-    await expect(repository.exportFailureCode!({ runId: retryable.runId, sessionId: retryable.sessionId }))
-      .resolves.toBe("workspace_output_export_failed");
+    await expect(repository.storedExport!({ runId: retryable.runId, sessionId: retryable.sessionId }))
+      .resolves.toEqual({ captured: false, failureCode: "workspace_output_export_failed" });
     await expect(repository.claimExportForRecovery({ ...retryable,
       leaseMs: 60_000,
       runId: retryable.runId,
@@ -769,8 +775,8 @@ describe("Prisma Workspace export lease", () => {
       exportState: "FAILED",
       lastExportErrorCode: "workspace_output_limit_exceeded"
     });
-    await expect(repository.exportFailureCode!({ runId: permanent.runId, sessionId: permanent.sessionId }))
-      .resolves.toBe("workspace_output_limit_exceeded");
+    await expect(repository.storedExport!({ runId: permanent.runId, sessionId: permanent.sessionId }))
+      .resolves.toEqual({ captured: false, failureCode: "workspace_output_limit_exceeded" });
     await expect(repository.claimExportForRecovery({ ...permanent,
       leaseMs: 60_000,
       runId: permanent.runId,
@@ -1026,51 +1032,51 @@ describe("Prisma Workspace export concurrency", () => {
   });
 });
 
+/** A streaming answer whose live deterministic guest holds `report.txt` in the run's output directory. */
+async function liveRunWithReport() {
+  const userId = `${TEST_USER_PREFIX}${randomUUID()}`;
+  await prisma.user.create({ data: { displayName: "Workspace Export Lease Test", id: userId, status: "active" } });
+  const chat = await prisma.chat.create({ data: { title: "Export contention", userId, workspaceEnabled: true } });
+  const question = await prisma.message.create({ data: { chatId: chat.id, content: textMessageContent("Export a report"),
+    role: "user", status: "complete" } });
+  const answer = await prisma.message.create({ data: { chatId: chat.id, content: textMessageContent("Done"),
+    parentMessageId: question.id, role: "assistant", status: "complete" } });
+  const run = await prisma.modelRun.create({ data: { assistantMessageId: answer.id, chatId: chat.id, modelId: "fake-qsa",
+    normalizedRequest: {}, provider: "fake", status: "streaming", userId, userMessageId: question.id } });
+  const operation = { generation: 1, owner: `run:${run.id}` };
+  const session = await prisma.workspaceSession.create({ data: { chatId: chat.id, expiresAt: new Date(Date.now() + config.retentionSeconds * 1_000),
+    imageRef: config.imageRef, internetEnabled: false, operationOwner: operation.owner, policyRevision: 1,
+    sandboxName: `aiqsa-ws-${randomUUID()}`, state: "RUNNING", version: operation.generation } });
+  const raw = new DeterministicWorkspaceRuntime(config);
+  const runtime = fenceDeterministicWorkspaceRuntime(raw);
+  const live = await runtime.ensureSession({ cpus: 1, diskMiB: config.diskMiB, imageRef: config.imageRef, internetEnabled: false,
+    memoryMiB: 1024, operation, runtimeSandboxId: null, sandboxName: session.sandboxName, sessionId: session.id });
+  const guest = { operation, runtimeSandboxId: live.runtimeSandboxId, sessionId: session.id };
+  await prisma.workspaceSession.update({ data: { runtimeSandboxId: live.runtimeSandboxId }, where: { id: session.id } });
+  const catalog = await runtime.loadBoundTools(guest);
+  const outputDirectory = workspaceRunOutputDirectory(run.id);
+  await prisma.workspaceRunBinding.create({ data: { guestUsedAt: new Date(), imageRef: config.imageRef, internetEnabled: false,
+    mcpVersion: catalog.mcpVersion, modelRunId: run.id, outputDirectory, policyRevision: 1,
+    runtimeVersion: catalog.runtimeVersion, toolCatalogHash: catalog.hash, toolDefinitions: JSON.parse(JSON.stringify(catalog.tools)),
+    workspaceSessionId: session.id } });
+  await runtime.callBoundTool({ ...guest, arguments: { content: "report", path: `${outputDirectory}/report.txt` },
+    modelRunId: run.id, modelRunToolCallId: randomUUID(), originalName: "sandbox_fs_write" });
+  const workspace: NormalizedRunWorkspace = {
+    enabled: true, imageRef: config.imageRef, inboxIndexPath: "/workspace/inbox/index.json", internetEnabled: false,
+    maxToolCalls: config.maxToolCalls, maxToolRounds: config.maxToolRounds, mcpVersion: catalog.mcpVersion,
+    messageManifestPath: workspaceMessageManifestPath(question.id), outputDirectory, projectDirectory: "/workspace/project",
+    runtimeVersion: catalog.runtimeVersion, sessionId: session.id, syncToolTimeoutSeconds: config.syncToolTimeoutSeconds,
+    toolCatalogHash: catalog.hash, turnTimeoutSeconds: config.turnTimeoutSeconds
+  };
+  return { chatId: chat.id, runId: run.id, runtime, sessionId: session.id, userId, workspace,
+    dispose: () => raw.removeSession({ runtimeSandboxId: live.runtimeSandboxId, sessionId: session.id }) };
+}
+
 describe("Prisma Workspace export behind a held chat row", () => {
   afterAll(async () => {
     await cleanupFixtures();
     await prisma.$disconnect();
   });
-
-  /** A streaming answer whose live deterministic guest holds `report.txt` in the run's output directory. */
-  async function liveRunWithReport() {
-    const userId = `${TEST_USER_PREFIX}${randomUUID()}`;
-    await prisma.user.create({ data: { displayName: "Workspace Export Lease Test", id: userId, status: "active" } });
-    const chat = await prisma.chat.create({ data: { title: "Export contention", userId, workspaceEnabled: true } });
-    const question = await prisma.message.create({ data: { chatId: chat.id, content: textMessageContent("Export a report"),
-      role: "user", status: "complete" } });
-    const answer = await prisma.message.create({ data: { chatId: chat.id, content: textMessageContent("Done"),
-      parentMessageId: question.id, role: "assistant", status: "complete" } });
-    const run = await prisma.modelRun.create({ data: { assistantMessageId: answer.id, chatId: chat.id, modelId: "fake-qsa",
-      normalizedRequest: {}, provider: "fake", status: "streaming", userId, userMessageId: question.id } });
-    const operation = { generation: 1, owner: `run:${run.id}` };
-    const session = await prisma.workspaceSession.create({ data: { chatId: chat.id, expiresAt: new Date(Date.now() + config.retentionSeconds * 1_000),
-      imageRef: config.imageRef, internetEnabled: false, operationOwner: operation.owner, policyRevision: 1,
-      sandboxName: `aiqsa-ws-${randomUUID()}`, state: "RUNNING", version: operation.generation } });
-    const raw = new DeterministicWorkspaceRuntime(config);
-    const runtime = fenceDeterministicWorkspaceRuntime(raw);
-    const live = await runtime.ensureSession({ cpus: 1, diskMiB: config.diskMiB, imageRef: config.imageRef, internetEnabled: false,
-      memoryMiB: 1024, operation, runtimeSandboxId: null, sandboxName: session.sandboxName, sessionId: session.id });
-    const guest = { operation, runtimeSandboxId: live.runtimeSandboxId, sessionId: session.id };
-    await prisma.workspaceSession.update({ data: { runtimeSandboxId: live.runtimeSandboxId }, where: { id: session.id } });
-    const catalog = await runtime.loadBoundTools(guest);
-    const outputDirectory = workspaceRunOutputDirectory(run.id);
-    await prisma.workspaceRunBinding.create({ data: { guestUsedAt: new Date(), imageRef: config.imageRef, internetEnabled: false,
-      mcpVersion: catalog.mcpVersion, modelRunId: run.id, outputDirectory, policyRevision: 1,
-      runtimeVersion: catalog.runtimeVersion, toolCatalogHash: catalog.hash, toolDefinitions: JSON.parse(JSON.stringify(catalog.tools)),
-      workspaceSessionId: session.id } });
-    await runtime.callBoundTool({ ...guest, arguments: { content: "report", path: `${outputDirectory}/report.txt` },
-      modelRunId: run.id, modelRunToolCallId: randomUUID(), originalName: "sandbox_fs_write" });
-    const workspace: NormalizedRunWorkspace = {
-      enabled: true, imageRef: config.imageRef, inboxIndexPath: "/workspace/inbox/index.json", internetEnabled: false,
-      maxToolCalls: config.maxToolCalls, maxToolRounds: config.maxToolRounds, mcpVersion: catalog.mcpVersion,
-      messageManifestPath: workspaceMessageManifestPath(question.id), outputDirectory, projectDirectory: "/workspace/project",
-      runtimeVersion: catalog.runtimeVersion, sessionId: session.id, syncToolTimeoutSeconds: config.syncToolTimeoutSeconds,
-      toolCatalogHash: catalog.hash, turnTimeoutSeconds: config.turnTimeoutSeconds
-    };
-    return { chatId: chat.id, runId: run.id, runtime, sessionId: session.id, userId, workspace,
-      dispose: () => raw.removeSession({ runtimeSandboxId: live.runtimeSandboxId, sessionId: session.id }) };
-  }
 
   /** Holds the chat row FOR SHARE in another transaction, as a long reader of the chat's source snapshot would. */
   async function lockChatRowForShare(tx: Prisma.TransactionClient, chat: Readonly<{ chatId: string; userId: string }>) {
@@ -1281,6 +1287,140 @@ describe("Prisma Workspace export behind a held chat row", () => {
     } finally {
       writer.mockRestore();
       vi.restoreAllMocks();
+      await live.dispose();
+    }
+  }, 90_000);
+});
+
+describe("a restarted process ends a published answer as its hand-off would have, on PostgreSQL (verifier 2026-12-09)", () => {
+  afterAll(async () => {
+    await cleanupFixtures();
+    await prisma.$disconnect();
+  });
+
+  const LIMIT = failurePayload(new WorkspaceRuntimeError("workspace_output_limit_exceeded"), true, true);
+
+  /** `liveRunWithReport` whose engine published the answer, as a restarted process's recovery finds it. */
+  async function publishedRun() {
+    const live = await liveRunWithReport();
+    await prisma.modelRun.update({ data: { answerCompletedAt: new Date(), engine: "native",
+      normalizedRequest: JSON.parse(JSON.stringify({ workspace: live.workspace })) }, where: { id: live.runId } });
+    return live;
+  }
+
+  /** A coordinator over `live`'s runner; `overLimit`: a download limit of no files, so the run's one report is over it. */
+  function coordinatorFor(live: Awaited<ReturnType<typeof liveRunWithReport>>, options: Readonly<{
+    overLimit?: boolean; repository?: ReturnType<typeof createPrismaWorkspaceCoordinatorRepository>;
+  }> = {}) {
+    return createWorkspaceCoordinator({ config: options.overLimit === false ? config : { ...config, outputMaxFiles: 0 },
+      registry: createPrismaWorkspaceExecutionRegistry(prisma), repository: options.repository ?? createPrismaWorkspaceCoordinatorRepository(prisma),
+      runtime: live.runtime, storage: createMemoryStorageAdapter() });
+  }
+
+  /** The restarted process's recovery pass over the run's owner, its terminal writes on the database. */
+  function recover(live: Awaited<ReturnType<typeof liveRunWithReport>>, workspace = coordinatorFor(live)) {
+    return reconcileNativeRuns({ bootedAt: new Date(), findOrphans: createNativeOrphanFinder(prisma), liveRunIds: () => [],
+      repository: createPrismaRunRepository(prisma), runs: createNativeRunStore(prisma), workspace }, { userId: live.userId });
+  }
+
+  function runState(runId: string) {
+    return prisma.modelRun.findUniqueOrThrow({ select: { errorPayload: true, status: true }, where: { id: runId } });
+  }
+
+  /** The live hand-off, uninterrupted, of the same report under the same limit: the engine fails the answer with its error. */
+  async function liveOutcome() {
+    const control = await publishedRun();
+    try {
+      const failure = await coordinatorFor(control).handoff({ runId: control.runId, userId: control.userId, workspace: control.workspace })
+        .then(() => null, (error: unknown) => error);
+      expect(failure).toBeInstanceOf(WorkspaceRuntimeError);
+      return failurePayload(failure, true, true);
+    } finally {
+      await control.dispose();
+    }
+  }
+
+  it("fails a run whose process stopped before its hand-off began, as its live hand-off fails it", async () => {
+    expect(await liveOutcome()).toEqual(LIMIT);
+    const live = await publishedRun();
+    try {
+      const collect = vi.spyOn(live.runtime, "collectOutputs");
+      await expect(recover(live)).resolves.toBe(1);
+      expect(collect).toHaveBeenCalled();
+      expect(await runState(live.runId)).toMatchObject({ errorPayload: expect.objectContaining(LIMIT), status: "error" });
+      expect(await bindingState(live.runId)).toMatchObject({ exportState: "FAILED", lastExportErrorCode: "workspace_output_limit_exceeded" });
+      expect(await prisma.workspaceSession.findUniqueOrThrow({ where: { id: live.sessionId } })).toMatchObject({ operationOwner: null });
+    } finally {
+      vi.restoreAllMocks();
+      await live.dispose();
+    }
+  }, 90_000);
+
+  it("waits out the lease of an export stopped after it found the report over the limit, then fails the run as its live hand-off does", async () => {
+    expect(await liveOutcome()).toEqual(LIMIT);
+    const live = await publishedRun();
+    const base = createPrismaWorkspaceCoordinatorRepository(prisma);
+    let found!: () => void;
+    const reached = new Promise<void>((resolve) => { found = resolve; });
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => { resume = resolve; });
+    let stopped = false;
+    // The stopped process: its export read the report and found it over the limit; its failure record never commits.
+    const stoppedHandoff = coordinatorFor(live, { repository: { ...base,
+      markExportFailed: async (lease) => { stopped = true; found(); await held; return base.markExportFailed(lease); },
+      renewExportLease: async (lease) => { if (stopped) await held; return base.renewExportLease(lease); }
+    } }).handoff({ runId: live.runId, userId: live.userId, workspace: live.workspace }).then(() => null, (error: unknown) => error);
+    try {
+      await reached;
+      expect(await base.storedExport!({ runId: live.runId, sessionId: live.sessionId })).toEqual({ captured: false, failureCode: null });
+      expect((await prisma.workspaceSession.findUniqueOrThrow({ where: { id: live.sessionId } })).operationOwner)
+        .toMatch(new RegExp(`^export:${live.runId}:`));
+      // Its lease runs on: recovery writes nothing.
+      await expect(recover(live)).resolves.toBe(0);
+      expect(await runState(live.runId)).toMatchObject({ errorPayload: null, status: "streaming" });
+      // The lease ran out.
+      const expired = new Date(Date.now() - 1);
+      await prisma.workspaceRunBinding.update({ data: { exportLeaseExpiresAt: expired }, where: { modelRunId: live.runId } });
+      await prisma.workspaceSession.update({ data: { operationExpiresAt: expired }, where: { id: live.sessionId } });
+      await expect(recover(live)).resolves.toBe(1);
+      expect(await runState(live.runId)).toMatchObject({ errorPayload: expect.objectContaining(LIMIT), status: "error" });
+      expect(await bindingState(live.runId)).toMatchObject({ exportState: "FAILED", lastExportErrorCode: "workspace_output_limit_exceeded" });
+    } finally {
+      resume();
+      // The stopped process's late writes are fenced: the run keeps its one terminal state.
+      expect(await stoppedHandoff).toMatchObject({ code: "workspace_output_limit_exceeded" });
+      expect(await runState(live.runId)).toMatchObject({ errorPayload: expect.objectContaining(LIMIT), status: "error" });
+      expect(await bindingState(live.runId)).toMatchObject({ exportState: "FAILED", lastExportErrorCode: "workspace_output_limit_exceeded" });
+      await live.dispose();
+    }
+  }, 90_000);
+
+  it("fails a run whose process stopped after its hand-off recorded the failure, without reading the files again", async () => {
+    const live = await publishedRun();
+    try {
+      await expect(coordinatorFor(live).handoff({ runId: live.runId, userId: live.userId, workspace: live.workspace }))
+        .rejects.toMatchObject({ code: "workspace_output_limit_exceeded" });
+      const collect = vi.spyOn(live.runtime, "collectOutputs");
+      await expect(recover(live)).resolves.toBe(1);
+      expect(collect).not.toHaveBeenCalled();
+      expect(await runState(live.runId)).toMatchObject({ errorPayload: expect.objectContaining(LIMIT), status: "error" });
+    } finally {
+      vi.restoreAllMocks();
+      await live.dispose();
+    }
+  }, 90_000);
+
+  it("completes a run whose process stopped before its hand-off began, its report sealed and owed to export recovery", async () => {
+    const live = await publishedRun();
+    try {
+      await expect(recover(live, coordinatorFor(live, { overLimit: false }))).resolves.toBe(1);
+      expect(await runState(live.runId)).toMatchObject({ errorPayload: null, status: "complete" });
+      expect(await bindingState(live.runId)).toMatchObject({ exportState: "PENDING", lastExportErrorCode: null });
+      const binding = await prisma.workspaceRunBinding.findUniqueOrThrow({ where: { modelRunId: live.runId } });
+      expect(parseOutputCapture(binding.outputCapture).outputs).toEqual([expect.objectContaining({ relativePath: "report.txt" })]);
+      expect(await createPrismaWorkspaceCoordinatorRepository(prisma).outputHandoffReady({ runId: live.runId, sessionId: live.sessionId }))
+        .toBe(true);
+    } finally {
       await live.dispose();
     }
   }, 90_000);

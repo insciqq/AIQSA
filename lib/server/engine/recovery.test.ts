@@ -20,7 +20,8 @@ function deps(orphans: readonly NativeOrphanRun[], live: readonly string[] = [])
     liveRunIds: () => live,
     repository: { failRun: vi.fn(async () => true) },
     runs: { complete: vi.fn(async () => true) },
-    workspace: { recoverHandoff: vi.fn(async () => ({ status: "ready" as const })), settle: vi.fn(async () => ({}) as never) }
+    workspace: { recoverHandoff: vi.fn(async (): Promise<Readonly<{ status: "busy" | "ready" }>> => ({ status: "ready" })),
+      settle: vi.fn(async () => ({}) as never) }
   } satisfies NativeRecoveryDeps;
   return value;
 }
@@ -62,6 +63,21 @@ describe("native run recovery", () => {
       expect(recovery.repository.failRun).toHaveBeenCalledExactlyOnceWith("run-9", "answer-run-9",
         failurePayload(new WorkspaceRuntimeError(code), true, true), { recoveryTerminal: true });
     });
+
+  it("leaves a published answer to the next pass while its hand-off waits for the Workspace, and records the wait", async () => {
+    const observation = await captureRunObservation();
+    const recovery = deps([orphan("run-11", { answerCompletedAt: new Date() })]);
+    // The stopped process's export still holds its lease, or another pass of this process runs the hand-off.
+    recovery.workspace.recoverHandoff.mockResolvedValueOnce({ status: "busy" });
+    await expect(reconcileNativeRuns(recovery)).resolves.toBe(0);
+    expect(recovery.runs.complete).not.toHaveBeenCalled();
+    expect(recovery.repository.failRun).not.toHaveBeenCalled();
+    expect(recovery.workspace.settle).not.toHaveBeenCalled();
+    expect(observation.records()).toContainEqual(expect.objectContaining({ event: "run_recovery", action: "wait", code: "workspace_busy",
+      outcome: "waiting", run_id: "run-11" }));
+    await expect(reconcileNativeRuns(recovery)).resolves.toBe(1);
+    expect(recovery.runs.complete).toHaveBeenCalledOnce();
+  });
 
   it("leaves a published answer to the next pass when its hand-off could not be read", async () => {
     const recovery = deps([orphan("run-10", { answerCompletedAt: new Date() })]);

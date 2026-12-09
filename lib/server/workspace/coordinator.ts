@@ -353,8 +353,12 @@ export type WorkspaceCoordinatorRepository = Readonly<{
   markExportPending(input: WorkspaceExportLease): Promise<boolean>;
   markExportComplete(input: WorkspaceExportLease): Promise<boolean>;
   markExportFailed(input: WorkspaceExportLease & Readonly<{ code: string }>): Promise<boolean>;
-  /** The code a failed export of the run stored (`markExportFailed`), or null while its export has not failed. */
-  exportFailureCode?(input: Readonly<{ runId: string; sessionId: string }>): Promise<string | null>;
+  /**
+   * What the run's export stored, as a restarted process reads its hand-off (`recoverHandoff`): whether its capture is
+   * sealed (the run's files fixed, within the download limits), and the code a failed export stored
+   * (`markExportFailed`), null while its export has not failed.
+   */
+  storedExport?(input: Readonly<{ runId: string; sessionId: string }>): Promise<Readonly<{ captured: boolean; failureCode: string | null }>>;
   renewExportLease(input: WorkspaceExportLease & Readonly<{ leaseMs: number }>): Promise<boolean>;
   prepareOutput(input: WorkspaceExportLease & Readonly<{ storageKey: string }>): Promise<boolean>;
   markSessionFailed(input: Readonly<{ code: string; operation: WorkspaceOperation; sessionId: string }>): Promise<void>;
@@ -941,11 +945,14 @@ export function createPrismaWorkspaceCoordinatorRepository(
         return updated.count === 1;
       });
     },
-    async exportFailureCode({ runId, sessionId }) {
+    async storedExport({ runId, sessionId }) {
       const binding = await prisma.workspaceRunBinding.findFirst({
-        select: { exportState: true, lastExportErrorCode: true }, where: { modelRunId: runId, workspaceSessionId: sessionId }
+        select: { exportState: true, lastExportErrorCode: true, outputCapture: true }, where: { modelRunId: runId, workspaceSessionId: sessionId }
       });
-      return binding?.exportState === "FAILED" ? binding.lastExportErrorCode ?? "workspace_output_export_failed" : null;
+      return {
+        captured: binding?.outputCapture != null && parseOutputCapture(binding.outputCapture).outputs !== null,
+        failureCode: binding?.exportState === "FAILED" ? binding.lastExportErrorCode ?? "workspace_output_export_failed" : null
+      };
     },
     async markExportFailed(lease) {
       return exportTransaction("export_failed", async (tx) => {
@@ -1443,12 +1450,14 @@ export type WorkspaceCoordinator = Readonly<{
   }>): Promise<WorkspaceExportResult>;
   /**
    * The hand-off of a run whose answer was published before its process ended (`lib/server/engine/recovery.ts`), so the
-   * run ends as its hand-off would have ended it: the run's authority is retired first, the hold its export took
-   * included, by that hold's stored generation. A failure the hand-off stored that export recovery does not repeat
-   * throws again, as does a retirement left unconfirmed; otherwise the answer completes and export recovery owns the
-   * files.
+   * run ends as its hand-off would have ended it. A hand-off that stored nothing (it never began, or its process ended
+   * before it sealed the files or recorded a failure) runs now, while the run or its export still holds the Workspace,
+   * and its outcome ends the run; `busy` until a stopped export's lease runs out, or while another recovery of this
+   * process runs it. Otherwise the run's authority is retired first, the hold its export took included, by that hold's
+   * stored generation. A failure the hand-off stored that export recovery does not repeat throws again, as does a
+   * retirement left unconfirmed; otherwise the answer completes and export recovery owns the files.
    */
-  recoverHandoff(input: Readonly<{ runId: string; userId: string; workspace: NormalizedRunWorkspace }>): Promise<Readonly<{ status: "ready" }>>;
+  recoverHandoff(input: Readonly<{ runId: string; userId: string; workspace: NormalizedRunWorkspace }>): Promise<Readonly<{ status: "busy" | "ready" }>>;
   /** Retries owed exports of completed runs whose chats are idle. */
   recoverExports(input: Readonly<{ limit?: number; signal?: AbortSignal }>): Promise<Readonly<{
     attempted: number;
@@ -1513,6 +1522,13 @@ function exportRecoveryRepeats(result: Extract<WorkspaceExportResult, { status: 
 function handoffFailureStands(code: string): boolean {
   return !isRetryableWorkspaceExportErrorCode(code) || code === "workspace_execution_cleanup_failed";
 }
+
+/**
+ * Runs whose hand-off a recovery in this process is running (`recoverHandoff`). The chat routes, admission and the
+ * recovery scheduler each hold a coordinator, and another pass that meets the run meanwhile leaves it to a later one
+ * instead of releasing the hold that hand-off's export works under.
+ */
+const handoffsInRecovery = new Set<string>();
 
 function runtimeCode(error: unknown): WorkspaceRuntimeError["code"] {
   return error instanceof WorkspaceRuntimeError
@@ -2948,13 +2964,32 @@ export function createWorkspaceCoordinator(input: Readonly<{
       return acknowledge();
     },
     async recoverHandoff(request) {
-      const binding = await input.repository.binding(request);
-      if (!binding || !exactBinding(binding, request.workspace)) throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
-      const stored = await input.repository.exportFailureCode?.({ runId: request.runId, sessionId: binding.sessionId }) ?? null;
-      const retired = await retireHandedOffRun(this, request);
-      if (stored !== null && handoffFailureStands(stored)) throw new WorkspaceRuntimeError(stored as WorkspaceRuntimeError["code"]);
-      if (!retired) throw new WorkspaceRuntimeError("workspace_execution_cleanup_failed");
-      return { status: "ready" };
+      if (handoffsInRecovery.has(request.runId)) return { status: "busy" };
+      handoffsInRecovery.add(request.runId);
+      try {
+        const binding = await input.repository.binding(request);
+        if (!binding || !exactBinding(binding, request.workspace)) throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
+        const stored = await input.repository.storedExport?.({ runId: request.runId, sessionId: binding.sessionId }) ??
+          { captured: false, failureCode: null };
+        // The hand-off stored nothing: it never began, or its process ended before its export sealed the files or recorded
+        // a failure, even one it had found. While the run or its export still holds the Workspace, the ordinary hand-off
+        // runs now and its outcome ends the run, so files over the download limit fail it with that wording, as they fail
+        // the live run (verifier 2026-12-09: a restart had completed it and the limit surfaced only in export recovery).
+        // A stopped export's claim stays busy until its lease runs out.
+        if (stored.failureCode === null && !stored.captured &&
+          (runHoldsOperation(binding, request.runId) || binding.operationOwner?.startsWith(`export:${request.runId}:`))) {
+          const handedOff = await this.handoff(request);
+          return { status: handedOff.status === "busy" ? "busy" : "ready" };
+        }
+        const retired = await retireHandedOffRun(this, request);
+        if (stored.failureCode !== null && handoffFailureStands(stored.failureCode)) {
+          throw new WorkspaceRuntimeError(stored.failureCode as WorkspaceRuntimeError["code"]);
+        }
+        if (!retired) throw new WorkspaceRuntimeError("workspace_execution_cleanup_failed");
+        return { status: "ready" };
+      } finally {
+        handoffsInRecovery.delete(request.runId);
+      }
     },
     async finalize({ handoff, onActivity, recovery, runId, signal, userId, workspace }) {
       if (signal?.aborted) return { reason: "cancelled", status: "deferred" };

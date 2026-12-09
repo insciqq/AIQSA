@@ -284,7 +284,7 @@ function fixture() {
     async markExportPending() { exportPending = outputCapture?.outputs != null; return exportPending; },
     async markExportComplete() { exportComplete = true; return true; },
     async markExportFailed({ code }) { exportFailure = code; return true; },
-    async exportFailureCode() { return exportFailure; },
+    async storedExport() { return { captured: outputCapture?.outputs != null, failureCode: exportFailure }; },
     async renewExportLease() { return true; },
     async prepareOutput() { return true; },
     async markSessionFailed() { sessionState = "FAILED"; },
@@ -3213,6 +3213,24 @@ describe("Workspace coordinator guest-code MCP", () => {
   });
 });
 
+/** One shell command and a published answer, under `coordinator`; the run's events, records and stores. */
+async function answeredRun(value: ReturnType<typeof fixture>, options: Readonly<{ publish?: boolean }> = {}) {
+  const { adapter } = scriptedNativeAdapter([{ calls: [{ arguments: { command: "python3 chart.py" }, id: "call-1", name: value.shellToolName }] },
+    { text: "The chart is saved." }]);
+  const native = memoryNativeEngine();
+  if (options.publish === false) native.runs.publishAnswer.mockResolvedValueOnce(false);
+  const repository = nativeRunRepository();
+  const writer = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  try {
+    const events = await nativeSseEvents(createNativeRunExecutionResponse({ adapter,
+      created: { assistantMessageId: "assistant_1", runId: value.runId, userMessageId: "message_1" }, engine: native.engine,
+      prepared: nativePrepared({ chatId: "chat_1", workspace: value.workspace }),
+      repository: repository as unknown as RunRepository, services: {}, userId: "user_1", workspace: value.coordinator }));
+    const records = writer.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+    return { events, native, records, repository };
+  } finally { writer.mockRestore(); }
+}
+
 describe("Workspace coordinator under a native engine run", () => {
   afterEach(() => { vi.restoreAllMocks(); });
 
@@ -3281,24 +3299,6 @@ describe("Workspace coordinator under a native engine run", () => {
     expect(value.registryRows).toHaveLength(1);
   });
 
-  /** One shell command and a published answer, under `coordinator`; the run's events, records and stores. */
-  async function answeredRun(value: ReturnType<typeof fixture>, options: Readonly<{ publish?: boolean }> = {}) {
-    const { adapter } = scriptedNativeAdapter([{ calls: [{ arguments: { command: "python3 chart.py" }, id: "call-1", name: value.shellToolName }] },
-      { text: "The chart is saved." }]);
-    const native = memoryNativeEngine();
-    if (options.publish === false) native.runs.publishAnswer.mockResolvedValueOnce(false);
-    const repository = nativeRunRepository();
-    const writer = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
-    try {
-      const events = await nativeSseEvents(createNativeRunExecutionResponse({ adapter,
-        created: { assistantMessageId: "assistant_1", runId: value.runId, userMessageId: "message_1" }, engine: native.engine,
-        prepared: nativePrepared({ chatId: "chat_1", workspace: value.workspace }),
-        repository: repository as unknown as RunRepository, services: {}, userId: "user_1", workspace: value.coordinator }));
-      const records = writer.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
-      return { events, native, records, repository };
-    } finally { writer.mockRestore(); }
-  }
-
   it("completes an answer whose final file export failed in a way recovery repeats, and the files follow (production audit 2026-12-09)", async () => {
     const value = fixture();
     vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError("workspace_runtime_unavailable"));
@@ -3349,11 +3349,13 @@ describe("Workspace coordinator under a native engine run", () => {
     "reaches the same complete answer and retried files when the process restarts %s", async (moment) => {
       const value = fixture();
       value.setRuntimeSandboxId("runtime_1");
+      vi.mocked(value.runtime.collectOutputs).mockImplementation(async () => [outputStream("chart", "chart.png")]);
       if (moment === "after a failed hand-off") {
         vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError("workspace_runtime_unavailable"));
         await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
           .resolves.toMatchObject({ status: "export_retrying" });
       }
+      const collectedBefore = vi.mocked(value.runtime.collectOutputs).mock.calls.length;
       // The restarted process: its recovery finds the run whose answer was published and no execution owns.
       const restarted = createWorkspaceCoordinator(value);
       const complete = vi.fn(async () => true);
@@ -3364,8 +3366,12 @@ describe("Workspace coordinator under a native engine run", () => {
           normalizedRequest: { workspace: value.workspace }, userId: "user_1" }] })).resolves.toBe(1);
       expect(complete).toHaveBeenCalledOnce();
       expect(failRun).not.toHaveBeenCalled();
+      // A hand-off that never began runs in recovery, as the live run's would have: it captures the files before the answer
+      // completes. One that recorded its failure is not repeated there.
+      const recovered = vi.mocked(value.runtime.collectOutputs).mock.invocationCallOrder.slice(collectedBefore);
+      if (moment === "before the hand-off") expect(recovered.at(-1)).toBeLessThan(complete.mock.invocationCallOrder[0]!);
+      else expect(recovered).toEqual([]);
       vi.spyOn(value.repository, "exportRecoveryCandidates").mockResolvedValueOnce([{ runId: value.runId, updatedAt: new Date(0), userId: "user_1" }]);
-      vi.mocked(value.runtime.collectOutputs).mockResolvedValueOnce([outputStream("chart", "chart.png")]);
       await expect(restarted.recoverExports({ limit: 10 })).resolves.toEqual({ attempted: 1, completed: 1 });
       expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([
         expect.objectContaining({ relativePath: "chart.png" })]);
@@ -3386,14 +3392,26 @@ describe("a restarted process ends a run whose answer was published as its hand-
     return { complete, failRun };
   }
 
+  /**
+   * The process ended after its hand-off sealed the run's files and recorded them owed, before it released the hold its
+   * export took (a returned shell command left a cleanup obligation only a VM stop proves).
+   */
+  async function sealedHandoff(value: ReturnType<typeof fixture>) {
+    value.setRuntimeSandboxId("runtime_1");
+    value.unregisteredCommands.count = 1;
+    const claim = await value.repository.claimExport({ handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
+      runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
+    if (claim.status !== "claimed") throw new Error("fixture_export_claim_failed");
+    const lease = { operation: claim.operation, runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId,
+      token: claim.token };
+    const capture = (await value.repository.reserveOutputCapture(lease))!;
+    expect(await value.repository.sealOutputCapture({ ...lease, capture: { id: capture.id, outputs: [] } })).toBe(true);
+    expect(await value.repository.markExportPending(lease)).toBe(true);
+  }
+
   it("releases the hold its export took, by the hold's stored generation, before the answer completes", async () => {
     const value = fixture();
-    value.setRuntimeSandboxId("runtime_1");
-    // A returned shell command left a cleanup obligation only a VM stop proves.
-    value.unregisteredCommands.count = 1;
-    // The process ended after its export took the run's operation and before it stopped any process.
-    await value.repository.claimExport({ handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
-      runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
+    await sealedHandoff(value);
     const { complete, failRun } = await recoverPublished(value);
     const hold = { generation: 2, owner: `export:${value.runId}:lease_token_1` };
     expect(value.runtime.retireSessionOperation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operation: hold }));
@@ -3406,10 +3424,7 @@ describe("a restarted process ends a run whose answer was published as its hand-
 
   it("fails the answer with the cleanup wording, never completes it, when that release cannot be confirmed", async () => {
     const value = fixture();
-    value.setRuntimeSandboxId("runtime_1");
-    value.unregisteredCommands.count = 1;
-    await value.repository.claimExport({ handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
-      runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
+    await sealedHandoff(value);
     vi.mocked(value.runtime.stopSession).mockRejectedValue(new Error("synthetic_stop_failure"));
     const { complete, failRun } = await recoverPublished(value);
     expect(complete).not.toHaveBeenCalled();
@@ -3430,6 +3445,98 @@ describe("a restarted process ends a run whose answer was published as its hand-
       expect(failRun).toHaveBeenCalledExactlyOnceWith(value.runId, "assistant_1",
         failurePayload(new WorkspaceRuntimeError(code), true, true), { recoveryTerminal: true });
     });
+
+  /** One file over the download limit at every collection: a capture reads the same files again. */
+  function overLimit(value: ReturnType<typeof fixture>) {
+    value.setRuntimeSandboxId("runtime_1");
+    vi.mocked(value.runtime.collectOutputs).mockImplementation(async () =>
+      Array.from({ length: value.config.outputMaxFiles + 1 }, (_, index) => outputStream("x", `chart-${index}.txt`)));
+  }
+
+  const STOPS = [
+    "before its hand-off began",
+    "after its export found the files over the limit, before it recorded that",
+    "after that record, before the run's terminal write"
+  ] as const;
+
+  /**
+   * The run of `answeredRun` whose process stops at `stop`: what it committed before stays, and nothing after reaches the
+   * stores while recovery runs. `resume` then lets the stopped process go on, as the late writer the stores fence.
+   */
+  async function stoppedRun(value: ReturnType<typeof fixture>, stop: (typeof STOPS)[number]) {
+    let reached!: () => void;
+    const stopped = new Promise<void>((resolve) => { reached = resolve; });
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => { resume = resolve; });
+    if (stop === STOPS[1]) {
+      vi.spyOn(value.repository, "markExportFailed").mockImplementationOnce(async () => { reached(); await held; return false; });
+    } else {
+      const handoff = value.coordinator.handoff.bind(value.coordinator);
+      vi.spyOn(value.coordinator, "handoff").mockImplementationOnce(async (request) => {
+        if (stop === STOPS[2]) await expect(handoff(request)).rejects.toMatchObject({ code: "workspace_output_limit_exceeded" });
+        reached();
+        await held;
+        throw new Error("process_stopped");
+      });
+    }
+    const run = answeredRun(value);
+    await stopped;
+    return { resume: async () => { resume(); await run; } };
+  }
+
+  it.each(STOPS)("ends the run as the live run ends it, failed with the download-limit wording, after a restart %s (verifier 2026-12-09)",
+    async (stop) => {
+      // The live run, uninterrupted, over the same files.
+      const control = fixture();
+      overLimit(control);
+      const live = await answeredRun(control);
+      expect(live.native.runs.complete).not.toHaveBeenCalled();
+      expect(live.repository.failRun).toHaveBeenCalledExactlyOnceWith(control.runId, "assistant_1",
+        failurePayload(new WorkspaceRuntimeError("workspace_output_limit_exceeded"), true, true), { recoveryTerminal: true });
+
+      const value = fixture();
+      overLimit(value);
+      const stopped = await stoppedRun(value, stop);
+      try {
+        const collectedBefore = vi.mocked(value.runtime.collectOutputs).mock.calls.length;
+        const { complete, failRun } = await recoverPublished(value);
+        expect(complete).not.toHaveBeenCalled();
+        expect(failRun.mock.calls).toEqual(live.repository.failRun.mock.calls);
+        // Nothing stored: recovery's own hand-off read the same files before the terminal write. A stored failure stands.
+        const recovered = vi.mocked(value.runtime.collectOutputs).mock.invocationCallOrder.slice(collectedBefore);
+        if (stop === STOPS[2]) expect(recovered).toEqual([]);
+        else expect(recovered.at(-1)).toBeLessThan(failRun.mock.invocationCallOrder[0]!);
+      } finally { await stopped.resume(); }
+    });
+
+  it("writes nothing while the stopped process's export still holds its lease, then ends the run as the live run would", async () => {
+    const value = fixture();
+    overLimit(value);
+    const stopped = await stoppedRun(value, STOPS[1]);
+    try {
+      // That export's lease runs on: a claim of the hand-off is busy until it runs out.
+      vi.spyOn(value.repository, "claimExport").mockResolvedValueOnce({ status: "busy" });
+      const waiting = await recoverPublished(value);
+      expect(waiting.complete).not.toHaveBeenCalled();
+      expect(waiting.failRun).not.toHaveBeenCalled();
+      const { complete, failRun } = await recoverPublished(value);
+      expect(complete).not.toHaveBeenCalled();
+      expect(failRun).toHaveBeenCalledExactlyOnceWith(value.runId, "assistant_1",
+        failurePayload(new WorkspaceRuntimeError("workspace_output_limit_exceeded"), true, true), { recoveryTerminal: true });
+    } finally { await stopped.resume(); }
+  });
+
+  it("runs one hand-off and writes one terminal state when two recovery passes of the process meet the run at once", async () => {
+    const value = fixture();
+    overLimit(value);
+    const stopped = await stoppedRun(value, STOPS[0]);
+    try {
+      const collectedBefore = vi.mocked(value.runtime.collectOutputs).mock.calls.length;
+      const passes = await Promise.all([recoverPublished(value), recoverPublished(value)]);
+      expect(passes.flatMap((pass) => [...pass.complete.mock.calls, ...pass.failRun.mock.calls])).toHaveLength(1);
+      expect(vi.mocked(value.runtime.collectOutputs).mock.calls.length - collectedBefore).toBe(1);
+    } finally { await stopped.resume(); }
+  });
 });
 
 describe("a run's proxies reach its VM with the secrets", () => {
