@@ -353,6 +353,8 @@ export type WorkspaceCoordinatorRepository = Readonly<{
   markExportPending(input: WorkspaceExportLease): Promise<boolean>;
   markExportComplete(input: WorkspaceExportLease): Promise<boolean>;
   markExportFailed(input: WorkspaceExportLease & Readonly<{ code: string }>): Promise<boolean>;
+  /** The code a failed export of the run stored (`markExportFailed`), or null while its export has not failed. */
+  exportFailureCode?(input: Readonly<{ runId: string; sessionId: string }>): Promise<string | null>;
   renewExportLease(input: WorkspaceExportLease & Readonly<{ leaseMs: number }>): Promise<boolean>;
   prepareOutput(input: WorkspaceExportLease & Readonly<{ storageKey: string }>): Promise<boolean>;
   markSessionFailed(input: Readonly<{ code: string; operation: WorkspaceOperation; sessionId: string }>): Promise<void>;
@@ -939,6 +941,12 @@ export function createPrismaWorkspaceCoordinatorRepository(
         return updated.count === 1;
       });
     },
+    async exportFailureCode({ runId, sessionId }) {
+      const binding = await prisma.workspaceRunBinding.findFirst({
+        select: { exportState: true, lastExportErrorCode: true }, where: { modelRunId: runId, workspaceSessionId: sessionId }
+      });
+      return binding?.exportState === "FAILED" ? binding.lastExportErrorCode ?? "workspace_output_export_failed" : null;
+    },
     async markExportFailed(lease) {
       return exportTransaction("export_failed", async (tx) => {
         if (!(await hasActiveExportLease(tx, lease))) return false;
@@ -1433,6 +1441,14 @@ export type WorkspaceCoordinator = Readonly<{
     userId: string;
     workspace?: NormalizedRunWorkspace;
   }>): Promise<WorkspaceExportResult>;
+  /**
+   * The hand-off of a run whose answer was published before its process ended (`lib/server/engine/recovery.ts`), so the
+   * run ends as its hand-off would have ended it: the run's authority is retired first, the hold its export took
+   * included, by that hold's stored generation. A failure the hand-off stored that export recovery does not repeat
+   * throws again, as does a retirement left unconfirmed; otherwise the answer completes and export recovery owns the
+   * files.
+   */
+  recoverHandoff(input: Readonly<{ runId: string; userId: string; workspace: NormalizedRunWorkspace }>): Promise<Readonly<{ status: "ready" }>>;
   /** Retries owed exports of completed runs whose chats are idle. */
   recoverExports(input: Readonly<{ limit?: number; signal?: AbortSignal }>): Promise<Readonly<{
     attempted: number;
@@ -1490,7 +1506,12 @@ function failedExport(result: Extract<WorkspaceExportResult, { status: "failed" 
  * failure and wording.
  */
 function exportRecoveryRepeats(result: Extract<WorkspaceExportResult, { status: "failed" }>): boolean {
-  return result.retryable && result.code !== "workspace_execution_cleanup_failed";
+  return result.retryable && !handoffFailureStands(result.code);
+}
+
+/** A hand-off failure that fails the answer: one export recovery never repeats, or an unconfirmed cleanup. */
+function handoffFailureStands(code: string): boolean {
+  return !isRetryableWorkspaceExportErrorCode(code) || code === "workspace_execution_cleanup_failed";
 }
 
 function runtimeCode(error: unknown): WorkspaceRuntimeError["code"] {
@@ -2380,6 +2401,26 @@ export function createWorkspaceCoordinator(input: Readonly<{
     return false;
   }
 
+  /**
+   * Retires the authority of a run whose answer was published, with proof, before the answer completes. A run still
+   * holding its operation (its export's claim failed, or its process ended before the hand-off) settles as any ending
+   * run; a hold its export took and kept (that export's own settlement failed, or its process ended first) settles by
+   * the hold's stored generation (review 2026-12-09). Only stopped processes with a settled session or detach count;
+   * a run that holds nothing any more is retired already.
+   */
+  async function retireHandedOffRun(coordinator: Pick<WorkspaceCoordinator, "settle">, request: Readonly<{
+    onActivity?: WorkspaceActivityListener; runId: string; userId: string; workspace: NormalizedRunWorkspace;
+  }>): Promise<boolean> {
+    const current = await input.repository.binding(request).catch(() => null);
+    if (!current) return false;
+    const exportHold = current.operationOwner?.startsWith(`export:${request.runId}:`) ? ownedOperation(current) : undefined;
+    if (!exportHold && !runHoldsOperation(current, request.runId)) return true;
+    const settled = await coordinator.settle({ ...(request.onActivity ? { onActivity: request.onActivity } : {}), outcome: "completed",
+      runId: request.runId, userId: request.userId, workspace: request.workspace,
+      ...(exportHold ? { operation: exportHold, skipBrowserSave: true } : {}) }).catch(() => null);
+    return settled !== null && settled.quiesced && settled.sessionSettled;
+  }
+
   return {
     async imagePath(request) {
       const binding = await requireBinding(request.runId, request.userId, request.workspace);
@@ -2892,16 +2933,12 @@ export function createWorkspaceCoordinator(input: Readonly<{
       request.signal?.throwIfAborted();
       if (result.status === "busy") return result;
       if (result.status === "failed") {
-        const failure = new WorkspaceRuntimeError(result.code, { factsOf: exportFailureCauses.get(result) });
+        const cause = exportFailureCauses.get(result);
+        const failure = new WorkspaceRuntimeError(result.code, { factsOf: cause });
         if (!exportRecoveryRepeats(result)) throw failure;
         // The answer completes only once the run's authority is retired: a successful turn leaves no background
-        // processes. A claim that failed before the export took the run's operation left it with the run, which
-        // settles as any ending run; once the export took it, its own settlement retired it or left it to its lease.
-        const current = await input.repository.binding(request).catch(() => null);
-        if (!current) throw failure;
-        if (runHoldsOperation(current, request.runId)) {
-          if (!(await this.settle({ ...request, outcome: "completed" }).catch(() => null))?.quiesced) throw failure;
-        } else if (current.operationOwner?.startsWith(`export:${request.runId}:`)) throw failure;
+        // processes. Unconfirmed, the answer fails as any hand-off whose cleanup could not be confirmed.
+        if (!(await retireHandedOffRun(this, request))) throw new WorkspaceRuntimeError("workspace_execution_cleanup_failed", { factsOf: cause });
         return { failure, status: "export_retrying" };
       }
       if ((result.status !== "pending" && result.status !== "complete") ||
@@ -2909,6 +2946,15 @@ export function createWorkspaceCoordinator(input: Readonly<{
         throw new WorkspaceRuntimeError("workspace_execution_cleanup_failed");
       }
       return acknowledge();
+    },
+    async recoverHandoff(request) {
+      const binding = await input.repository.binding(request);
+      if (!binding || !exactBinding(binding, request.workspace)) throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
+      const stored = await input.repository.exportFailureCode?.({ runId: request.runId, sessionId: binding.sessionId }) ?? null;
+      const retired = await retireHandedOffRun(this, request);
+      if (stored !== null && handoffFailureStands(stored)) throw new WorkspaceRuntimeError(stored as WorkspaceRuntimeError["code"]);
+      if (!retired) throw new WorkspaceRuntimeError("workspace_execution_cleanup_failed");
+      return { status: "ready" };
     },
     async finalize({ handoff, onActivity, recovery, runId, signal, userId, workspace }) {
       if (signal?.aborted) return { reason: "cancelled", status: "deferred" };
@@ -3264,9 +3310,11 @@ export function createWorkspaceCoordinator(input: Readonly<{
           (error.code === "workspace_session_lost" && !(error instanceof WorkspaceConfirmedSessionLoss))
           ? "workspace_output_export_failed" : error.code;
         await exportActivity("failed", code === "workspace_output_limit_exceeded" ? code : "workspace_output_export_failed");
+        // An unconfirmed cleanup keeps its code, so a restarted process ends the run with its wording too (`recoverHandoff`).
         const recorded = code === "workspace_output_limit_exceeded" ||
           code === "workspace_session_lost" ||
-          code === "workspace_runtime_incompatible"
+          code === "workspace_runtime_incompatible" ||
+          code === "workspace_execution_cleanup_failed"
           ? code
           : "workspace_output_export_failed";
         const retryable = isRetryableWorkspaceExportErrorCode(recorded);

@@ -42,7 +42,7 @@ import { sameOutputIdentities, type WorkspaceOutputCapture } from "./outputManif
 import { snapshotToolExecutionResult } from "../runs/toolExecutionPersistence";
 import { toolLoopPersistenceLimits } from "../runs/toolLoopPersistence";
 import { anthropicMessagesToolBridge, openAIResponsesToolBridge } from "../tools/bridges";
-import { createNativeRunExecutionResponse } from "../engine/execution";
+import { createNativeRunExecutionResponse, failurePayload } from "../engine/execution";
 import { reconcileNativeRuns } from "../engine/recovery";
 import type { RunRepository } from "../runs/runRepositoryContract";
 import {
@@ -189,6 +189,7 @@ function fixture() {
   let guestUsed = false;
   let exportComplete = false;
   let exportPending = false;
+  let exportFailure: string | null = null;
   let outputCapture: WorkspaceOutputCapture | null = null;
   let sessionState: string = "PENDING";
   let sessionErrorCode: string | null = null;
@@ -282,7 +283,8 @@ function fixture() {
     async outputHandoffReady() { return (exportComplete || exportPending) && outputCapture?.outputs != null && operationOwner === null; },
     async markExportPending() { exportPending = outputCapture?.outputs != null; return exportPending; },
     async markExportComplete() { exportComplete = true; return true; },
-    async markExportFailed() { return true; },
+    async markExportFailed({ code }) { exportFailure = code; return true; },
+    async exportFailureCode() { return exportFailure; },
     async renewExportLease() { return true; },
     async prepareOutput() { return true; },
     async markSessionFailed() { sessionState = "FAILED"; },
@@ -424,8 +426,8 @@ describe("Workspace coordinator", () => {
       expect(memory.runs.publishAnswer.mock.invocationCallOrder[0])
         .toBeLessThan(vi.mocked(value.runtime.collectOutputs).mock.invocationCallOrder[0]!);
       expect(requests).toHaveLength(1);
-      if (stage === "collection") expect(recorded).toHaveBeenCalledWith(expect.objectContaining({ code: code === "workspace_output_limit_exceeded"
-        ? code : "workspace_output_export_failed" }));
+      // Both keep their code, so a restarted process ends the run with the same wording (`recoverHandoff`).
+      if (stage === "collection") expect(recorded).toHaveBeenCalledWith(expect.objectContaining({ code }));
       expect(await value.repository.outputHandoffReady({ runId: value.runId, sessionId: value.workspace.sessionId })).toBe(false);
       expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([]);
       expect(value.runtime.retireSessionOperation).toHaveBeenCalled();
@@ -1919,15 +1921,16 @@ describe("Workspace coordinator export settlement", () => {
       expect.objectContaining({ relativePath: "report.txt" })]);
   });
 
-  it("fails the hand-off when a failed claim leaves the run's processes without a proven stop", async () => {
+  it("fails the hand-off as an unconfirmed cleanup when a failed claim leaves the run's processes without a proven stop", async () => {
     const value = fixture();
     value.setRuntimeSandboxId("runtime_1");
     value.unregisteredCommands.count = 1;
     vi.spyOn(value.repository, "claimExport").mockRejectedValueOnce(new Error("synthetic_database_outage"));
     vi.mocked(value.runtime.stopSession).mockRejectedValue(new Error("synthetic_stop_failure"));
     await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
-      .rejects.toMatchObject({ code: "workspace_runtime_unavailable" });
+      .rejects.toMatchObject({ code: "workspace_execution_cleanup_failed" });
   });
+
 
   it.each(["workspace_output_limit_exceeded", "workspace_runtime_incompatible", "workspace_execution_cleanup_failed"] as const)(
     "still fails the hand-off on %s", async (code) => {
@@ -3366,6 +3369,66 @@ describe("Workspace coordinator under a native engine run", () => {
       await expect(restarted.recoverExports({ limit: 10 })).resolves.toEqual({ attempted: 1, completed: 1 });
       expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([
         expect.objectContaining({ relativePath: "chart.png" })]);
+    });
+});
+
+describe("a restarted process ends a run whose answer was published as its hand-off would have (review 2026-12-09)", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  /** The restarted process's recovery of the run: its terminal writes, in order with the runtime's calls. */
+  async function recoverPublished(value: ReturnType<typeof fixture>) {
+    const complete = vi.fn(async () => true);
+    const failRun = vi.fn(async () => true);
+    await reconcileNativeRuns({ bootedAt: new Date(), liveRunIds: () => [], repository: { failRun }, runs: { complete },
+      workspace: createWorkspaceCoordinator(value),
+      findOrphans: async () => [{ answerCompletedAt: new Date(0), assistantMessageId: "assistant_1", chatId: "chat_1", id: value.runId,
+        normalizedRequest: { workspace: value.workspace }, userId: "user_1" }] });
+    return { complete, failRun };
+  }
+
+  it("releases the hold its export took, by the hold's stored generation, before the answer completes", async () => {
+    const value = fixture();
+    value.setRuntimeSandboxId("runtime_1");
+    // A returned shell command left a cleanup obligation only a VM stop proves.
+    value.unregisteredCommands.count = 1;
+    // The process ended after its export took the run's operation and before it stopped any process.
+    await value.repository.claimExport({ generation: 1, handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
+      runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
+    const { complete, failRun } = await recoverPublished(value);
+    const hold = { generation: 2, owner: `export:${value.runId}:lease_token_1` };
+    expect(value.runtime.retireSessionOperation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ operation: hold }));
+    expect(value.runtime.stopSession).toHaveBeenCalled();
+    expect(await value.repository.binding({ runId: value.runId, userId: "user_1" })).toMatchObject({ operationOwner: null });
+    expect(failRun).not.toHaveBeenCalled();
+    expect(complete).toHaveBeenCalledOnce();
+    expect(vi.mocked(value.runtime.retireSessionOperation!).mock.invocationCallOrder[0]).toBeLessThan(complete.mock.invocationCallOrder[0]!);
+  });
+
+  it("fails the answer with the cleanup wording, never completes it, when that release cannot be confirmed", async () => {
+    const value = fixture();
+    value.setRuntimeSandboxId("runtime_1");
+    value.unregisteredCommands.count = 1;
+    await value.repository.claimExport({ generation: 1, handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
+      runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
+    vi.mocked(value.runtime.stopSession).mockRejectedValue(new Error("synthetic_stop_failure"));
+    const { complete, failRun } = await recoverPublished(value);
+    expect(complete).not.toHaveBeenCalled();
+    expect(failRun).toHaveBeenCalledExactlyOnceWith(value.runId, "assistant_1",
+      failurePayload(new WorkspaceRuntimeError("workspace_execution_cleanup_failed"), true, true), { recoveryTerminal: true });
+  });
+
+  it.each(["workspace_output_limit_exceeded", "workspace_runtime_incompatible", "workspace_execution_cleanup_failed"] as const)(
+    "restores the failure the hand-off reported, %s, with its wording", async (code) => {
+      const value = fixture();
+      value.setRuntimeSandboxId("runtime_1");
+      vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError(code));
+      await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
+        .rejects.toMatchObject({ code });
+      // The process ended before the run's failure was written.
+      const { complete, failRun } = await recoverPublished(value);
+      expect(complete).not.toHaveBeenCalled();
+      expect(failRun).toHaveBeenCalledExactlyOnceWith(value.runId, "assistant_1",
+        failurePayload(new WorkspaceRuntimeError(code), true, true), { recoveryTerminal: true });
     });
 });
 

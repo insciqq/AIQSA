@@ -8,6 +8,8 @@ import type { RunRepository } from "../runs/runRepositoryContract";
 import type { WorkspaceCoordinator } from "../workspace/coordinator";
 import { getComputerOps, type ComputerOps } from "../connect/computerPort";
 import { decodeFrozenComputerBinding } from "../tools/computerBinding";
+import { WorkspaceRuntimeError } from "../workspace/runtime";
+import { failurePayload } from "./execution";
 import type { NativeRunStore } from "./runStore";
 
 /**
@@ -16,7 +18,9 @@ import type { NativeRunStore } from "./runStore";
  * cut off by a restart or a crash. Nothing is sent again: its transcript,
  * files and outputs stay, its open calls keep an unknown outcome, and the run
  * ends interrupted with an answer that offers Continue (an ordinary next
- * turn). A run whose answer was already published completes instead. A run
+ * turn). A run whose answer was already published ends as its Workspace
+ * hand-off would have ended it: it completes once its Workspace is released,
+ * or fails as that hand-off failed (`recoverHandoff`). A run
  * counts as cut off when it started before this process did, or when it
  * stopped changing for the stale window (a live run is always in the
  * process's registry, so a long tool call never qualifies). Background
@@ -51,7 +55,7 @@ export type NativeRecoveryDeps = Readonly<{
   runs: Pick<NativeRunStore, "complete">;
   /** The background sub-agent runs' own pass, in the same scope; it ends them interrupted and flushes their callbacks. */
   subagents?: (input: Readonly<{ chatId?: string; userId?: string }>) => Promise<number>;
-  workspace?: Pick<WorkspaceCoordinator, "settle">;
+  workspace?: Pick<WorkspaceCoordinator, "recoverHandoff" | "settle">;
 }>;
 
 export function processBootedAt(): Date {
@@ -89,8 +93,16 @@ export async function reconcileNativeRuns(deps: NativeRecoveryDeps, input: Reado
     if (deps.liveRunIds().includes(run.id) || !run.assistantMessageId) continue;
     const workspace = runWorkspace(run.normalizedRequest);
     try {
-      // Guest authority is retired first; the disk and its files stay.
-      if (workspace && deps.workspace) {
+      // Guest authority is retired first; the disk and its files stay. A published answer's run is released with proof,
+      // its export's hold included, before any terminal write, and a failure its hand-off stored ends it again with the
+      // same wording (review 2026-12-09). Any other error leaves the run to the next pass.
+      const handoffFailure = run.answerCompletedAt && workspace && deps.workspace
+        ? await deps.workspace.recoverHandoff({ runId: run.id, userId: run.userId, workspace }).then(() => null, (error: unknown) => {
+          if (error instanceof WorkspaceRuntimeError) return error;
+          throw error;
+        })
+        : null;
+      if (!run.answerCompletedAt && workspace && deps.workspace) {
         await deps.workspace.settle({ outcome: "failed", runId: run.id, userId: run.userId, workspace }).catch(() => undefined);
       }
       // So is the computer's: a device connected again stops what the cut-off run left running there. It never throws or waits.
@@ -98,10 +110,11 @@ export async function reconcileNativeRuns(deps: NativeRecoveryDeps, input: Reado
       if (computer) (deps.computer ?? getComputerOps()).runEnded({ deviceId: computer.deviceId, runId: run.id, userId: run.userId });
       const scope = { assistantMessageId: run.assistantMessageId, chatId: run.chatId, runId: run.id, userId: run.userId };
       // Recovery's own terminal write has its record: Admin Health counts the runs recovery failed from it.
-      const stage = run.answerCompletedAt ? "complete" : "fail";
-      const done = await (run.answerCompletedAt
-        ? deps.runs.complete(scope)
-        : deps.repository.failRun(run.id, run.assistantMessageId, NATIVE_RUN_INTERRUPTED, { recoveryTerminal: true })
+      const failure = !run.answerCompletedAt ? NATIVE_RUN_INTERRUPTED : handoffFailure ? failurePayload(handoffFailure, true, true) : null;
+      const stage = failure ? "fail" : "complete";
+      const done = await (failure
+        ? deps.repository.failRun(run.id, run.assistantMessageId, failure, { recoveryTerminal: true })
+        : deps.runs.complete(scope)
       ).catch((writeError: unknown) => {
         logEvent("job_persistence", { action: "wait", outcome: "unconfirmed", prisma_code: databaseFailureCode(writeError),
           run_id: run.id, stage, subsystem: "run_recovery" });
@@ -109,7 +122,7 @@ export async function reconcileNativeRuns(deps: NativeRecoveryDeps, input: Reado
       });
       logEvent("job_persistence", { outcome: done ? "confirmed" : "not_applied", run_id: run.id, stage, subsystem: "run_recovery" });
       if (done) settled += 1;
-      logEvent("run_recovery", { code: run.answerCompletedAt ? "native_run_completed" : NATIVE_RUN_INTERRUPTED.code,
+      logEvent("run_recovery", { code: failure ? failure.code : "native_run_completed",
         outcome: done ? "completed" : "skipped", run_id: run.id, stage: "recovery", subsystem: "run_recovery" });
     } catch (error) {
       logEvent("run_recovery", { action: "retry", code: "native_run_recovery_failed", error, outcome: "failed", run_id: run.id,

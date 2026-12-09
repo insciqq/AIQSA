@@ -750,11 +750,15 @@ describe("Prisma Workspace export lease", () => {
       lastExportErrorCode: null
     });
     expect(settled.exportCompletedAt).toBeInstanceOf(Date);
+    // What a restarted process's recovery reads back of a hand-off (`recoverHandoff`): only a failed export has a code.
+    await expect(repository.exportFailureCode!({ runId: fixture.runId, sessionId: fixture.sessionId })).resolves.toBeNull();
 
     const retryable = await createFixture({
       exportState: "FAILED",
       lastExportErrorCode: "workspace_output_export_failed"
     });
+    await expect(repository.exportFailureCode!({ runId: retryable.runId, sessionId: retryable.sessionId }))
+      .resolves.toBe("workspace_output_export_failed");
     await expect(repository.claimExportForRecovery({ ...retryable,
       leaseMs: 60_000,
       runId: retryable.runId,
@@ -765,6 +769,8 @@ describe("Prisma Workspace export lease", () => {
       exportState: "FAILED",
       lastExportErrorCode: "workspace_output_limit_exceeded"
     });
+    await expect(repository.exportFailureCode!({ runId: permanent.runId, sessionId: permanent.sessionId }))
+      .resolves.toBe("workspace_output_limit_exceeded");
     await expect(repository.claimExportForRecovery({ ...permanent,
       leaseMs: 60_000,
       runId: permanent.runId,
