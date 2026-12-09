@@ -22,6 +22,7 @@ import {
   SandboxNotRunningError,
   isInstalled,
   type ExecHandle,
+  type SandboxHandle,
   type DnsBuilder,
   type FsReadStream
 } from "microsandbox";
@@ -160,6 +161,62 @@ const PROJECT_ARCHIVE_COMMAND =
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/** How long one connect to a VM observed running or starting may take. */
+export const WORKSPACE_ATTACH_TIMEOUT_MS = 10_000;
+/**
+ * The pause before the one repeated connect. With that connect's own timeout a
+ * retried attach waits at most about 12 s longer (production 2026-12-09: an
+ * attach to a running VM failed now and then, and its turn's export with it).
+ */
+export const WORKSPACE_ATTACH_RETRY_DELAY_MS = 1_500;
+
+/** A pause the caller's stop ends at once, as a cancellation. */
+function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => { clearTimeout(timer); reject(new WorkspaceRuntimeError("workspace_tool_cancelled")); };
+    const timer = setTimeout(() => { signal?.removeEventListener("abort", stop); resolve(); }, milliseconds);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener("abort", stop, { once: true });
+  });
+}
+
+/** The class each VM status `runningSession` neither attaches to nor restarts is recorded as; any other is `SandboxStatusOther`. */
+const UNATTACHABLE_STATUS_CLASSES: ReadonlyMap<string, string> = new Map([
+  ["draining", "SandboxStatusDraining"], ["paused", "SandboxStatusPaused"]
+]);
+
+/**
+ * The cause of an attach refused for the VM's status: its fixed class names the
+ * status (`cause_class` of the record), so the log tells it from a failed attach.
+ */
+class UnattachableSandboxStatus extends Error {
+  constructor(status: string) {
+    super("workspace_sandbox_status");
+    this.name = UNATTACHABLE_STATUS_CLASSES.get(status) ?? "SandboxStatusOther";
+  }
+}
+
+/**
+ * Connects to a VM observed running or starting, once more after a short pause
+ * when the connect fails. A VM that is gone and a caller that stopped end the
+ * attach at once, and a start is never repeated (`connectOrStart` is the
+ * caller's). The first failure warns with its cause; the last one is the
+ * caller's to report.
+ */
+async function attachRunning(handle: SandboxHandle, signal: AbortSignal | undefined): Promise<Sandbox> {
+  try {
+    return await handle.connectWithTimeout(WORKSPACE_ATTACH_TIMEOUT_MS);
+  } catch (error) {
+    if (error instanceof SandboxNotFoundError) throw error;
+    if (signal?.aborted) throw new WorkspaceRuntimeError("workspace_tool_cancelled");
+    logEvent("runtime_lifecycle", { error: new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: error }),
+      subsystem: "workspace", stage: "resume", outcome: "failed", code: "workspace_runtime_unavailable", attempt: 1,
+      delay_ms: WORKSPACE_ATTACH_RETRY_DELAY_MS, action: "retry" });
+    await pause(WORKSPACE_ATTACH_RETRY_DELAY_MS, signal);
+    return handle.connectWithTimeout(WORKSPACE_ATTACH_TIMEOUT_MS);
+  }
 }
 
 /** The SDK's typed exec timeout, by its stable code. */
@@ -990,11 +1047,13 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
       const restarting = ["created", "stopped", "crashed"].includes(observedState);
       const observedGuides = this.sessions.get(input.sessionId)?.guides;
       const sandbox = observedState === "running" || observedState === "starting"
-        ? await handle.connectWithTimeout(10_000)
+        ? await attachRunning(handle, input.signal)
         : restarting
           ? await handle.connectOrStart({ detached: true })
           : null;
-      if (!sandbox) throw new WorkspaceRuntimeError("workspace_runtime_unavailable");
+      if (!sandbox) {
+        throw new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: new UnattachableSandboxStatus(observedState) });
+      }
       if (sandbox.id !== input.runtimeSandboxId || sandbox.name !== sandboxName) {
         throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
       }
@@ -1020,7 +1079,8 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
         throw new WorkspaceRuntimeError("workspace_session_lost");
       }
       if (error instanceof WorkspaceRuntimeError) throw error;
-      throw new WorkspaceRuntimeError("workspace_runtime_unavailable");
+      // The runner's record of the failed request names this cause (production 2026-12-09: it was dropped here).
+      throw new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: error });
     }
   }
 

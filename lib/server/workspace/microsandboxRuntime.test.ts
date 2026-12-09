@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorCode, McpError } from "@modelcontextprotocol/sdk/types.js";
-import { runWithContext } from "../observability";
+import { logEvent, runWithContext } from "../observability";
+import { describeFailureFacts } from "../observability/failureFacts.cjs";
+import { workspaceLifecycleFailure } from "./lifecycleObservability";
 import { SandboxNotFoundError, SandboxNotRunningError } from "microsandbox";
 import { workspaceAttachmentPath, workspaceSandboxName } from "@/lib/domain/workspace";
 import { ReadBuffer, serializeMessage } from "@modelcontextprotocol/sdk/shared/stdio.js";
@@ -14,7 +16,7 @@ import { fail, ok } from "microsandbox-mcp/dist/utils/response.js";
 import { tarGzipStream } from "../chats/tarArchive";
 import { WORKSPACE_RUN_ENVIRONMENT_MAX_BYTES } from "./codeMcp";
 import { getWorkspaceConfig, workspaceRuntimeIdleTimeoutSeconds, workspaceToolTransportMaxBytes } from "./config";
-import { execPollEventMaxBytes, MicrosandboxWorkspaceRuntime } from "./microsandboxRuntime";
+import { execPollEventMaxBytes, MicrosandboxWorkspaceRuntime, WORKSPACE_ATTACH_RETRY_DELAY_MS, WORKSPACE_ATTACH_TIMEOUT_MS } from "./microsandboxRuntime";
 import { projectArchiveLimits, PROJECT_RESTORE_SCRIPT } from "./projectArchive";
 import { WorkspaceRuntimeError, type WorkspaceRuntime } from "./runtime";
 import { workspaceFailureCause } from "./toolObservability";
@@ -2068,5 +2070,123 @@ describe("pinned MCP result envelope on the stdio line", () => {
     const oversized = formatExecOutput(execOutput(beyond), beyond);
     expect(() => decode(serializeMessage({ jsonrpc: "2.0", id: 1, result: ok(oversized.data) }), maxBufferSize))
       .toThrow("ReadBuffer exceeded maximum size");
+  });
+});
+
+describe("attaching to a Workspace VM (production audit 2026-12-09)", () => {
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  /** A connect failure as Node raises it, with an address and a port no record may carry. */
+  const unreachable = () => Object.assign(new Error("connect ENETUNREACH 10.0.0.9:7070"),
+    { code: "ENETUNREACH", syscall: "connect", address: "10.0.0.9", port: 7070 });
+
+  /** The records written while `action` runs, and how it settled. */
+  async function recorded(action: () => Promise<unknown>) {
+    const writer = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const error = await action().then(() => undefined, (failure: unknown) => failure);
+      return { error, records: writer.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>) };
+    } finally { writer.mockRestore(); }
+  }
+
+  /** The runner's record of a request that failed with `error` (`runnerServer.ts`). */
+  async function runnerRecord(error: unknown) {
+    const { records } = await recorded(async () => {
+      logEvent("runtime_lifecycle", { error, subsystem: "workspace", stage: "export", ...workspaceLifecycleFailure(error), httpStatus: 400,
+        action: "stop" });
+    });
+    return records.at(-1)!;
+  }
+
+  const attachRetries = (records: readonly Record<string, unknown>[]) =>
+    records.filter((record) => record.event === "runtime_lifecycle" && record.stage === "resume");
+
+  it("keeps the cause of a failed start on the runner's record, and starts only once", async () => {
+    const value = fixture();
+    value.setState("stopped");
+    value.handle.connectOrStart.mockRejectedValueOnce(unreachable());
+    const { error, records } = await recorded(() => value.runtime.callBoundTool(callInput));
+    expect(error).toMatchObject({ code: "workspace_runtime_unavailable" });
+    expect((error as Error).cause).toBeUndefined();
+    expect(describeFailureFacts(error)).toMatchObject({ cause_class: "Error", sys_code: "ENETUNREACH", syscall: "connect" });
+    const record = await runnerRecord(error);
+    expect(record).toMatchObject({ event: "runtime_lifecycle", level: "error", code: "workspace_runtime_unavailable",
+      cause_class: "Error", cause_site: expect.stringMatching(/^lib\/server\/workspace\/microsandboxRuntime\.test\.ts:\d+/u),
+      sys_code: "ENETUNREACH", syscall: "connect" });
+    expect(JSON.stringify([record, ...records])).not.toMatch(/10\.0\.0\.9|7070/u);
+    // A restart is never repeated.
+    expect(value.handle.connectOrStart).toHaveBeenCalledOnce();
+    expect(value.handle.connectWithTimeout).not.toHaveBeenCalled();
+    expect(attachRetries(records)).toEqual([]);
+    expect(sdk.callTool).not.toHaveBeenCalled();
+  });
+
+  it.each([["paused", "SandboxStatusPaused"], ["draining", "SandboxStatusDraining"]])(
+    "names a %s VM's status as the cause, so the record tells it from a failed attach", async (state, causeClass) => {
+      const value = fixture();
+      value.setState(state);
+      const { error } = await recorded(() => value.runtime.callBoundTool(callInput));
+      expect(error).toMatchObject({ code: "workspace_runtime_unavailable" });
+      const record = await runnerRecord(error);
+      expect(record).toMatchObject({ code: "workspace_runtime_unavailable", cause_class: causeClass,
+        cause_site: expect.stringMatching(/^lib\/server\/workspace\/microsandboxRuntime\.ts:\d+/u) });
+      expect(record).not.toHaveProperty("sys_code");
+      expect(value.handle.connectWithTimeout).not.toHaveBeenCalled();
+      expect(value.handle.connectOrStart).not.toHaveBeenCalled();
+    });
+
+  it("attaches to a running VM once more after a failed connect, logging the first failure at warn with its cause", async () => {
+    const value = fixture();
+    value.handle.connectWithTimeout.mockRejectedValueOnce(unreachable());
+    const startedAt = Date.now();
+    const { error, records } = await recorded(() => value.runtime.callBoundTool(callInput));
+    expect(error).toBeUndefined();
+    expect(sdk.callTool).toHaveBeenCalledOnce();
+    expect(value.handle.connectWithTimeout.mock.calls).toEqual([[WORKSPACE_ATTACH_TIMEOUT_MS], [WORKSPACE_ATTACH_TIMEOUT_MS]]);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(WORKSPACE_ATTACH_RETRY_DELAY_MS - 50);
+    // The pause and the repeated connect add about 12 s at most.
+    expect(WORKSPACE_ATTACH_RETRY_DELAY_MS + WORKSPACE_ATTACH_TIMEOUT_MS).toBeLessThanOrEqual(12_000);
+    expect(attachRetries(records)).toEqual([expect.objectContaining({ level: "warn", subsystem: "workspace", outcome: "failed",
+      action: "retry", attempt: 1, delay_ms: WORKSPACE_ATTACH_RETRY_DELAY_MS, code: "workspace_runtime_unavailable",
+      cause_class: "Error", sys_code: "ENETUNREACH", syscall: "connect" })]);
+    expect(JSON.stringify(records)).not.toMatch(/10\.0\.0\.9|7070/u);
+  });
+
+  it("fails with the second connect's cause when the repeat fails too", async () => {
+    const value = fixture();
+    value.handle.connectWithTimeout.mockRejectedValueOnce(unreachable())
+      .mockRejectedValueOnce(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED", syscall: "connect" }));
+    const { error, records } = await recorded(() => value.runtime.callBoundTool(callInput));
+    expect(error).toMatchObject({ code: "workspace_runtime_unavailable" });
+    expect(describeFailureFacts(error)).toMatchObject({ cause_class: "Error", sys_code: "ECONNREFUSED", syscall: "connect" });
+    expect(value.handle.connectWithTimeout).toHaveBeenCalledTimes(2);
+    expect(attachRetries(records)).toHaveLength(1);
+    expect(sdk.callTool).not.toHaveBeenCalled();
+  });
+
+  it("does not attach again to a VM that is gone", async () => {
+    const value = fixture();
+    value.handle.connectWithTimeout.mockRejectedValueOnce(new SandboxNotFoundError(sandboxName));
+    const { error, records } = await recorded(() => value.runtime.callBoundTool(callInput));
+    expect(error).toMatchObject({ code: "workspace_session_lost_before_dispatch" });
+    expect(value.handle.connectWithTimeout).toHaveBeenCalledOnce();
+    expect(attachRetries(records)).toEqual([]);
+  });
+
+  it.each(["connect", "pause"] as const)("does not attach again once the caller stopped during the %s", async (moment) => {
+    const value = fixture();
+    const controller = new AbortController();
+    value.handle.connectWithTimeout.mockImplementationOnce(async () => {
+      if (moment === "connect") controller.abort();
+      else setTimeout(() => controller.abort(), 20);
+      throw unreachable();
+    });
+    const startedAt = Date.now();
+    const { error } = await recorded(() => value.runtime.callBoundTool({ ...callInput, signal: controller.signal }));
+    expect(error).toMatchObject({ code: "workspace_tool_cancelled" });
+    expect(value.handle.connectWithTimeout).toHaveBeenCalledOnce();
+    expect(Date.now() - startedAt).toBeLessThan(WORKSPACE_ATTACH_RETRY_DELAY_MS);
+    expect(sdk.callTool).not.toHaveBeenCalled();
   });
 });
