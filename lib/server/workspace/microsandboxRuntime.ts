@@ -188,20 +188,23 @@ function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<v
   });
 }
 
-/** The class each VM status `runningSession` neither attaches to nor restarts is recorded as; any other is `SandboxStatusOther`. */
-const UNATTACHABLE_STATUS_CLASSES: ReadonlyMap<string, string> = new Map([
-  ["draining", "SandboxStatusDraining"], ["paused", "SandboxStatusPaused"]
-]);
-
-/**
- * The cause of an attach refused for the VM's status: its fixed class names the
- * status (`cause_class` of the record), so the log tells it from a failed attach.
+/*
+ * The cause of an attach refused for the VM's status, one class per status `runningSession` neither attaches to nor
+ * restarts: its literal name is the record's `cause_class`, so the log tells it from a failed attach.
  */
-class UnattachableSandboxStatus extends Error {
-  constructor(status: string) {
-    super("workspace_sandbox_status");
-    this.name = UNATTACHABLE_STATUS_CLASSES.get(status) ?? "SandboxStatusOther";
-  }
+class SandboxStatusDraining extends Error {
+  constructor() { super("workspace_sandbox_status"); this.name = "SandboxStatusDraining"; }
+}
+class SandboxStatusPaused extends Error {
+  constructor() { super("workspace_sandbox_status"); this.name = "SandboxStatusPaused"; }
+}
+/** A status this SDK pin does not name. */
+class SandboxStatusOther extends Error {
+  constructor() { super("workspace_sandbox_status"); this.name = "SandboxStatusOther"; }
+}
+
+function unattachableSandboxStatus(status: string): Error {
+  return status === "draining" ? new SandboxStatusDraining() : status === "paused" ? new SandboxStatusPaused() : new SandboxStatusOther();
 }
 
 /**
@@ -1063,7 +1066,7 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
           ? await handle.connectOrStart({ detached: true })
           : null;
       if (!sandbox) {
-        throw new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: new UnattachableSandboxStatus(observedState) });
+        throw new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: unattachableSandboxStatus(observedState) });
       }
       if (sandbox.id !== input.runtimeSandboxId || sandbox.name !== sandboxName) {
         throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
