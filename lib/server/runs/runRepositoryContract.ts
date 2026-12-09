@@ -576,6 +576,11 @@ export type CreateRegenerationRunInput = {
   /** An edited message's first run may change the chat's computer choice as a send does; a regenerate never does. */
   chatComputer?: import("../../contracts/computer").ChatComputerBinding | null;
   chatId: string;
+  /**
+   * The admission commits only before this time, or fails as `RunTransactionDeadlineError`: a Regenerate that waited
+   * for its Workspace starts nothing after its wait (`lib/server/runs/handlers.ts`).
+   */
+  deadlineAtMs?: number;
   defaults?: AcceptedRunDefaults;
   /** The chat's Memory mode the run was prepared for; admission refuses a chat whose mode changed since. */
   preparedChatMode?: "NORMAL" | "EXCLUDED" | "TEMPORARY";

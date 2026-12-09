@@ -545,7 +545,7 @@ export function createPrismaRunRepository(
       const created = await createDormantPreparingRun(prismaClient, {
         ...input,
         admissionKind: "REGENERATE"
-      }).catch(retainRunPrismaCode);
+      }, { deadlineAtMs: input.deadlineAtMs }).catch(retainRunPrismaCode);
       return {
         acceptedAt: created.acceptedAt,
         assistantMessageId: created.assistantMessageId,

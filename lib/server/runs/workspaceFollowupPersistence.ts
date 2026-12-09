@@ -117,7 +117,7 @@ export async function prepareWorkspaceFollowupAdmission(
       orderBy: [{ createdAt: "desc" }, { id: "desc" }], select: { id: true }, take: 1,
       where: { chatId: input.chatId, subagentTurnId: null }
     });
-    return previous ? workspaceOnlyWait(tx, input, { ...followup, predecessorRunId: previous.id }) : null;
+    return previous ? workspaceOnlyWait(input, { ...followup, predecessorRunId: previous.id }) : null;
   }
   const [previous] = await tx.$queryRaw<Array<{
     answerCompletedAt: Date | null;
@@ -136,7 +136,7 @@ export async function prepareWorkspaceFollowupAdmission(
     active.some((run) => run.id !== followup.predecessorRunId)) {
     throw new ActiveRunConflictError();
   }
-  if (previous.status === "complete") return workspaceOnlyWait(tx, input, followup);
+  if (previous.status === "complete") return workspaceOnlyWait(input, followup);
   if (!active.some((run) => run.id === followup.predecessorRunId)) {
     throw new WorkspaceFollowupError("workspace_followup_predecessor_failed");
   }
@@ -144,17 +144,24 @@ export async function prepareWorkspaceFollowupAdmission(
 }
 
 /**
- * A send after its predecessor settled may wait only for a Workspace held in passing: it needs a Workspace to reserve,
- * and no run of the chat, a background sub-agent's included, may be active, since a waiting run stands beside none but
- * a predecessor whose answer is complete (`check_workspace_followup_ownership`). Otherwise it takes the ordinary path.
+ * A send after its predecessor settled may wait only for a Workspace held in passing, so it needs a Workspace to
+ * reserve; otherwise it takes the ordinary path. The caller already refused it beside another active main-agent run,
+ * and background sub-agent runs may go on beside it (`check_workspace_followup_ownership`,
+ * `prisma/migrations/20261209190000_workspace_followup_beside_subagents/migration.sql`).
  */
-async function workspaceOnlyWait(
-  tx: Prisma.TransactionClient, input: PreparingRunAdmissionInput,
-  followup: Readonly<{ admissionKey: string; predecessorRunId: string; snapshot: unknown }>
-): Promise<WorkspaceFollowupAdmission | null> {
-  if (!input.workspaceAdmissionPlan) return null;
-  const running = await tx.modelRun.count({ where: { chatId: input.chatId, status: { in: activeModelRunStatuses } } });
-  return running > 0 ? null : { ...followup, waitsFor: "workspace" };
+function workspaceOnlyWait(
+  input: PreparingRunAdmissionInput, followup: Readonly<{ admissionKey: string; predecessorRunId: string; snapshot: unknown }>
+): WorkspaceFollowupAdmission | null {
+  return input.workspaceAdmissionPlan ? { ...followup, waitsFor: "workspace" } : null;
+}
+
+/**
+ * The database's follow-up ownership guard refused a write: a waiting run would stand beside another executing
+ * main-agent run (`check_workspace_followup_ownership`). Admission reads the chat's runs under its lock first, so only a
+ * race reaches it, and it is the active run conflict it guards.
+ */
+export function isWorkspaceFollowupOwnershipConflict(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("workspace_followup_ownership_conflict");
 }
 
 export async function storeWorkspaceFollowupAdmission(

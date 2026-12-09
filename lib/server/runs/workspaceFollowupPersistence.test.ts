@@ -66,14 +66,20 @@ describe("a send after the previous answer settled", () => {
       admissionKey, predecessorRunId: "run-0", snapshot: { version: 1 }, waitsFor: "workspace" });
   });
 
-  it("takes the ordinary path without a Workspace to wait for, a previous run, or with a background sub-agent active", async () => {
+  it("takes the ordinary path without a Workspace to wait for or a previous run", async () => {
     await expect(prepareWorkspaceFollowupAdmission(chat([settled("complete")]).tx,
       offer(WORKSPACE_FOLLOWUP_PREVIOUS_RUN, { workspaceAdmissionPlan: undefined }))).resolves.toBeNull();
     await expect(prepareWorkspaceFollowupAdmission(chat([]).tx, offer(WORKSPACE_FOLLOWUP_PREVIOUS_RUN))).resolves.toBeNull();
-    // A waiting run stands beside no other active run of its chat (`check_workspace_followup_ownership`).
-    await expect(prepareWorkspaceFollowupAdmission(chat([settled("complete"),
-      { id: "bg-1", status: "streaming", subagentTurnId: "turn-1", workspaceWaitPending: false }]).tx,
-    offer(WORKSPACE_FOLLOWUP_PREVIOUS_RUN))).resolves.toBeNull();
+  });
+
+  it("may wait beside the chat's background sub-agent runs, which go on without the main agent", async () => {
+    // Only another main-agent run conflicts with a waiting one (`check_workspace_followup_ownership`).
+    const background = { id: "bg-1", status: "streaming", subagentTurnId: "turn-1", workspaceWaitPending: false };
+    await expect(prepareWorkspaceFollowupAdmission(chat([settled("cancelled"), background]).tx, offer(WORKSPACE_FOLLOWUP_PREVIOUS_RUN)))
+      .resolves.toMatchObject({ predecessorRunId: "run-0", waitsFor: "workspace" });
+    const binding = { answerCompletedAt: new Date(), assistantMessageId: "answer-0", workspaceSessionId: "ws-1" };
+    await expect(prepareWorkspaceFollowupAdmission(chat([settled("complete"), background], { ...binding, status: "complete" }).tx,
+      offer("run-0"))).resolves.toMatchObject({ predecessorRunId: "run-0", waitsFor: "workspace" });
   });
 
   it("never admits a second run beside an active or waiting main-agent run", async () => {

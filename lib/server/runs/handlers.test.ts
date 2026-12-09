@@ -5001,6 +5001,40 @@ describe("interactive sends on the agent engine", () => {
       } finally { vi.useRealTimers(); }
     });
 
+    it("never lets a retry still running when the wait ends commit after it", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const started = Date.now();
+        const memory = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+        const regenerateRun = memory.repository.createRegenerationRun;
+        const attempts: Array<Readonly<{ at: number; deadlineAtMs: number | undefined }>> = [];
+        memory.repository.createRegenerationRun = vi.fn(async (input) => {
+          attempts.push({ at: Date.now() - started, deadlineAtMs: input.deadlineAtMs });
+          // Each admission takes 1.4 s; the previous answer's export ends 15.5 s in, during the attempt started at 14.4 s.
+          await new Promise((resolve) => setTimeout(resolve, 1_400));
+          if (input.deadlineAtMs !== undefined && Date.now() > input.deadlineAtMs) {
+            throw Object.assign(new Error("run_transaction_deadline_exceeded"), { name: "RunTransactionDeadlineError" });
+          }
+          if (Date.now() - started < REGENERATE_WORKSPACE_WAIT_MS + 500) {
+            throw new WorkspaceRunConflictError("workspace_busy", "workspace_busy_join_export");
+          }
+          return regenerateRun(input);
+        });
+        const pending = createRegenerateModelRunHandler({ ...authDeps, nativeEngine: nativeEngineFake().deps,
+          providers: { fake: createFakeProviderAdapter() }, repository: memory.repository })(
+          regenerateRequest(), { params: { messageId: "assistant-message-1" } });
+        await vi.advanceTimersByTimeAsync(2 * REGENERATE_WORKSPACE_WAIT_MS);
+        const response = await pending;
+        expect([response.status, await response.json()]).toEqual([409, { error: "workspace_busy" }]);
+        expect(memory.state.regenerated).toBeNull();
+        // The first attempt is an ordinary admission; every retry carries the end of the wait, and one ran into it.
+        expect(attempts[0]).toEqual({ at: 0, deadlineAtMs: undefined });
+        expect(attempts.slice(1).every((attempt) => attempt.deadlineAtMs === started + REGENERATE_WORKSPACE_WAIT_MS)).toBe(true);
+        expect(attempts.at(-1)!.at).toBeLessThan(REGENERATE_WORKSPACE_WAIT_MS);
+        expect(attempts.at(-1)!.at + 1_400).toBeGreaterThan(REGENERATE_WORKSPACE_WAIT_MS);
+      } finally { vi.useRealTimers(); }
+    });
+
     it.each(["workspace_busy_join_not_run_operation", "workspace_busy_open_work", "workspace_busy_session_failed",
       "workspace_busy_main_run_active", "workspace_busy_join_no_active_run"])("refuses at once when the Workspace is held by %s", async (reason) => {
       const { attempts, POST } = busyRegeneration(() => reason);

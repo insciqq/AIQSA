@@ -1,3 +1,4 @@
+import { Prisma } from "@prisma/client";
 import { describe, expect, it, vi } from "vitest";
 import {
   admitPreparingRunWithClient,
@@ -6,6 +7,7 @@ import {
   settlePreparingRunInTransaction
 } from "./prismaRepositoryPreparation";
 import { RunAdmissionConflictError } from "./runRepositoryContract";
+import { createPrismaRunRepository } from "./prismaRepository";
 import { recordingTransaction, type RecordedCall } from "../chatSearch/index/markRecorder.testFixtures";
 import { TEMPORARY_CHAT_RETENTION_MS } from "../chats/temporaryRetention";
 import { workspaceRunOutputDirectory } from "@/lib/domain/workspace";
@@ -511,7 +513,8 @@ describe("a send while the previous answer's Workspace is held in passing", () =
   });
 
   /** One send's admission transaction, with the chat's Workspace held as given and the chat's previous run settled. */
-  function sendTransaction(held: Held, mainRuns: readonly Readonly<Record<string, unknown>>[] = []) {
+  /** `backgroundRuns`: active background sub-agent runs of the chat beside its main-agent runs. */
+  function sendTransaction(held: Held, mainRuns: readonly Readonly<Record<string, unknown>>[] = [], backgroundRuns = 0) {
     return recordingTransaction({
       $queryRaw: (call) => {
         const text = (call as RecordedCall).text ?? "";
@@ -524,7 +527,7 @@ describe("a send while the previous answer's Workspace is held in passing", () =
       "chat.findUniqueOrThrow": () => ({ userId: "user-1" }),
       "message.create": (args) => ({ id: (args as { data: { id: string } }).data.id }),
       "modelRun.count": (args) => (args as { where: { workspaceRunBinding?: unknown } }).where.workspaceRunBinding
-        ? held.activeMainRuns ?? 0 : mainRuns.length,
+        ? held.activeMainRuns ?? 0 : mainRuns.length + backgroundRuns,
       "modelRun.create": (args) => ({ createdAt: new Date(), id: (args as { data: { id: string } }).data.id }),
       // The chat's active main-agent runs, then its latest one.
       "modelRun.findMany": (args) => (args as { orderBy?: unknown }).orderBy ? [{ id: "run-0" }] : mainRuns,
@@ -581,6 +584,27 @@ describe("a send while the previous answer's Workspace is held in passing", () =
       expect(recorder.calls.some((call) => call.name === "workspaceFollowup.create")).toBe(false);
     });
 
+  it("accepts the message beside an active background sub-agent run that never took the Workspace", async () => {
+    const recorder = sendTransaction(holders["a run's export"]!, [], 1);
+    await expect(admitPreparingRunWithClient(recorder.client as never, sendWithWorkspace()))
+      .resolves.toMatchObject({ deferredWorkspace: true, runId: "run-1" });
+    expect(recorder.calls.some((call) => call.name === "workspaceFollowup.create")).toBe(true);
+  });
+
+  it("refuses a send the follow-up ownership guard refused at commit as the chat's active run conflict", async () => {
+    const recorder = sendTransaction(holders["a run's export"]!);
+    const refusing = (error: Error) => ({ $transaction: async (work: (tx: unknown) => Promise<unknown>) => {
+      await work(recorder.tx);
+      throw error;
+    } });
+    const guard = new Prisma.PrismaClientUnknownRequestError(
+      "Error occurred during query execution: db error: ERROR: workspace_followup_ownership_conflict", { clientVersion: "test" });
+    await expect(admitPreparingRunWithClient(refusing(guard) as never, sendWithWorkspace()))
+      .rejects.toMatchObject({ name: "ActiveRunConflictError" });
+    const other = new Prisma.PrismaClientUnknownRequestError("Error occurred during query execution: other", { clientVersion: "test" });
+    await expect(admitPreparingRunWithClient(refusing(other) as never, sendWithWorkspace())).rejects.toBe(other);
+  });
+
   it("refuses a send beside an active or waiting main-agent run, whatever holds the Workspace", async () => {
     for (const run of [{ id: "run-0", workspaceWaitPending: false }, { id: "run-0", workspaceWaitPending: true }]) {
       const recorder = sendTransaction(holders["a run's export"]!, [run]);
@@ -588,5 +612,21 @@ describe("a send while the previous answer's Workspace is held in passing", () =
         .rejects.toMatchObject({ name: "ActiveRunConflictError" });
       expect(recorder.calls.some((call) => call.name === "message.create")).toBe(false);
     }
+  });
+});
+
+describe("a Regenerate's admission deadline", () => {
+  it("reaches the admission transaction through the repository, which commits nothing after it", async () => {
+    const transaction = vi.fn();
+    const repository = createPrismaRunRepository({ $transaction: transaction } as never);
+    await expect(repository.createRegenerationRun({ ...(regenerateInput() as object), deadlineAtMs: Date.now() - 1 } as never))
+      .rejects.toMatchObject({ name: "RunTransactionDeadlineError" });
+    expect(transaction).not.toHaveBeenCalled();
+
+    // Before it, the transaction runs under the time left: its statements and lock waits end with the deadline.
+    const recorder = admissionTransaction({ ...normalChat, activeLeafMessageId: "assistant-message-0" }, 2);
+    await expect(createPrismaRunRepository(recorder.client as never).createRegenerationRun(
+      { ...(regenerateInput() as object), deadlineAtMs: Date.now() + 10_000 } as never)).resolves.toMatchObject({ runId: "run-1" });
+    expect(recorder.calls[1]).toMatchObject({ name: "$queryRaw", text: expect.stringContaining("set_config('lock_timeout'") });
   });
 });
