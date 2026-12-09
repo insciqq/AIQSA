@@ -147,12 +147,15 @@ export async function prepareWorkspaceFollowupAdmission(
  * A send after its predecessor settled may wait only for a Workspace held in passing, so it needs a Workspace to
  * reserve; otherwise it takes the ordinary path. The caller already refused it beside another active main-agent run,
  * and background sub-agent runs may go on beside it (`check_workspace_followup_ownership`,
- * `prisma/migrations/20261209190000_workspace_followup_beside_subagents/migration.sql`).
+ * `prisma/migrations/20261209190000_workspace_followup_beside_subagents/migration.sql`). A sub-agent wake-up never
+ * waits this way, even when the answer it was sent behind settled before this transaction: a wait that times out would
+ * keep its callbacks claimed by a run that never read them, while a refusal leaves them to the next delivery.
  */
 function workspaceOnlyWait(
   input: PreparingRunAdmissionInput, followup: Readonly<{ admissionKey: string; predecessorRunId: string; snapshot: unknown }>
 ): WorkspaceFollowupAdmission | null {
-  return input.workspaceAdmissionPlan ? { ...followup, waitsFor: "workspace" } : null;
+  const wakeUp = "subagentCallbackClaim" in input && input.subagentCallbackClaim !== undefined;
+  return input.workspaceAdmissionPlan && !wakeUp ? { ...followup, waitsFor: "workspace" } : null;
 }
 
 /**

@@ -82,6 +82,19 @@ describe("a send after the previous answer settled", () => {
       offer("run-0"))).resolves.toMatchObject({ predecessorRunId: "run-0", waitsFor: "workspace" });
   });
 
+  it("leaves a wake-up to its own redelivery when the answer it was sent behind settled before the transaction", async () => {
+    // The handler saw the run active and offered the wait behind it; a wait only for the Workspace would keep the
+    // callbacks claimed by a run that may time out unread (review 2026-12-09).
+    const binding = { answerCompletedAt: new Date(), assistantMessageId: "answer-0", status: "complete", workspaceSessionId: "ws-1" };
+    const claim = { subagentCallbackClaim: { turns: [] } };
+    await expect(prepareWorkspaceFollowupAdmission(chat([settled("complete")], binding).tx, offer("run-0", claim))).resolves.toBeNull();
+    await expect(prepareWorkspaceFollowupAdmission(chat([settled("complete")]).tx, offer(WORKSPACE_FOLLOWUP_PREVIOUS_RUN, claim)))
+      .resolves.toBeNull();
+    // The same send without a claim still waits.
+    await expect(prepareWorkspaceFollowupAdmission(chat([settled("complete")], binding).tx, offer("run-0")))
+      .resolves.toMatchObject({ waitsFor: "workspace" });
+  });
+
   it("never admits a second run beside an active or waiting main-agent run", async () => {
     for (const active of [{ status: "streaming", workspaceWaitPending: false }, { status: "preparing", workspaceWaitPending: true }]) {
       const { tx } = chat([settled("complete"), { id: "run-1", subagentTurnId: null, ...active }]);
