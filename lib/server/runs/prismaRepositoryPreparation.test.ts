@@ -539,6 +539,14 @@ describe("a send while the previous answer's Workspace is held in passing", () =
     expect(job!.data.deadlineAt.getTime() - Date.now()).toBeLessThanOrEqual(120_000);
   });
 
+  it.each(Object.keys(holders))("refuses a send that offers no wait (a scheduled send) held by %s with workspace_busy", async (holder) => {
+    // What every send met before 2026-12-09: the handler offered no wait once the previous run had settled.
+    const recorder = sendTransaction(holders[holder]!);
+    await expect(admitPreparingRunWithClient(recorder.client as never, sendWithWorkspace({ workspaceFollowup: undefined })))
+      .rejects.toMatchObject({ code: "workspace_busy", name: "WorkspaceRunConflictError" });
+    expect(recorder.calls.some((call) => call.name === "workspaceFollowup.create")).toBe(false);
+  });
+
   it.each(Object.keys(refusals).filter((holder) => holder !== "an active main run"))(
     "refuses the message held by %s as before, writing nothing that waits", async (holder) => {
       const { reason, ...held } = refusals[holder]!;
