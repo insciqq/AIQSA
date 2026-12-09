@@ -9,6 +9,7 @@ import { RunAdmissionConflictError } from "./runRepositoryContract";
 import { recordingTransaction, type RecordedCall } from "../chatSearch/index/markRecorder.testFixtures";
 import { TEMPORARY_CHAT_RETENTION_MS } from "../chats/temporaryRetention";
 import { workspaceRunOutputDirectory } from "@/lib/domain/workspace";
+import { WORKSPACE_FOLLOWUP_PREVIOUS_RUN } from "./workspaceFollowupPersistence";
 
 function input(chatMemoryMode: "NORMAL" | "EXCLUDED" | "TEMPORARY") {
   return {
@@ -234,6 +235,21 @@ describe("settling a run still at its gate", () => {
     expect(recorder.marks()).toEqual([{ kind: "dirty", values: expect.arrayContaining(["chat-1", "user-1"]) }]);
   });
 
+  it("cancels a run waiting at its Workspace gate on Stop, whatever it waits for, keeping the user's message", async () => {
+    const recorder = gatedRun({ pdf: false, workspace: true });
+
+    await expect(settlePreparingRunInTransaction(recorder.tx, { errorCode: "model_run_cancelled", message: "Model run cancelled",
+      runId: "run-1", state: "CANCELLED", userId: "user-1" })).resolves.toBe(true);
+
+    expect(recorder.calls.find((call) => call.name === "modelRun.update")?.args).toMatchObject({
+      data: { status: "cancelled", workspaceWaitPending: false }, where: { id: "run-1" } });
+    expect(recorder.calls.find((call) => call.name === "workspaceFollowup.updateMany")?.args).toMatchObject({
+      data: { claimToken: null, state: "cancelled" }, where: { modelRunId: "run-1", state: { in: ["waiting", "preparing"] } } });
+    // Only the answer is settled; the user's message stays in the chat.
+    expect(recorder.calls.filter((call) => call.name === "message.updateMany").map((call) => call.args))
+      .toEqual([expect.objectContaining({ where: expect.objectContaining({ id: "assistant-message-1" }) })]);
+  });
+
   it("leaves a run without a gate alone", async () => {
     const recorder = gatedRun({ pdf: false, workspace: false });
 
@@ -364,5 +380,180 @@ describe("Workspace switch write-back at admission", () => {
         where: { id: "ws-1" }
       });
     });
+  });
+});
+
+describe("a send while the previous answer's Workspace is held in passing", () => {
+  const ids = { assistantMessageId: "assistant-message-1", runId: "run-1", userMessageId: "user-message-1" };
+  const normalized = {
+    enabled: true as const, imageRef: "fixture", inboxIndexPath: "/workspace/inbox/index.json", internetEnabled: true,
+    maxToolCalls: 64, maxToolRounds: 16, mcpVersion: "fixture", messageManifestPath: "/workspace/inbox/messages/user-message-1/manifest.json",
+    outputDirectory: workspaceRunOutputDirectory("run-1"), projectDirectory: "/workspace/project", runtimeVersion: "fixture",
+    sessionId: "ws-1", syncToolTimeoutSeconds: 30, toolCatalogHash: "a".repeat(64), turnTimeoutSeconds: 300
+  };
+  const plan = {
+    ...ids, chatId: "chat-1", expiresAt: new Date(Date.now() + 60_000).toISOString(), normalized, policyRevision: 3,
+    sandboxName: "sandbox-1", sessionId: "ws-1",
+    toolDefinitions: [{ description: "Run a command", namespacedName: "workspace_exec" }] as never[]
+  };
+  const session = {
+    chatId: "chat-1", id: "ws-1", imageRef: "fixture", internetEnabled: true, operationExpiresAt: null, operationOwner: null,
+    runtimeSandboxId: "runtime-1", sandboxName: "sandbox-1", state: "STOPPED", version: 4
+  };
+  const offer = { admissionKey: "b".repeat(64), predecessorRunId: "run-0", snapshot: { version: 1 }, waitsFor: "workspace" as const };
+  /** The chat's Workspace as the reservation reads it: its session, live exports, open work and active main runs. */
+  type Held = Readonly<{ activeMainRuns?: number; liveExports?: number; openExecutions?: number; session: Record<string, unknown>;
+    unregisteredCommands?: number }>;
+  const holders: Readonly<Record<string, Held>> = {
+    "a live export lease": { liveExports: 1, session },
+    "a run's export": { session: { ...session, operationExpiresAt: new Date(Date.now() + 60_000), operationOwner: "export:run-0:token",
+      state: "RUNNING" } },
+    "a closing run operation": { session: { ...session, operationExpiresAt: new Date(Date.now() + 60_000), operationOwner: "run:run-0",
+      state: "RUNNING" } }
+  };
+  const refusals: Readonly<Record<string, Held & Readonly<{ reason: string }>>> = {
+    maintenance: { reason: "workspace_busy_join_not_run_operation", session: { ...session, operationOwner: "maintenance:token" } },
+    reset: { reason: "workspace_busy_join_not_run_operation", session: { ...session, operationOwner: "reset:token" } },
+    continuation: { reason: "workspace_busy_join_not_run_operation", session: { ...session, operationOwner: "continuation:token" } },
+    "idle stop": { reason: "workspace_busy_join_not_run_operation", session: { ...session, operationOwner: "idle:token" } },
+    deletion: { reason: "workspace_busy_join_not_run_operation", session: { ...session, operationOwner: "delete:token", state: "DELETING" } },
+    "a deleting session": { reason: "workspace_busy_session_state", session: { ...session, state: "DELETING" } },
+    "an open execution": { openExecutions: 1, reason: "workspace_busy_open_work", session },
+    "an unregistered command": { reason: "workspace_busy_open_work", session, unregisteredCommands: 1 },
+    "an active main run": { activeMainRuns: 1, reason: "workspace_busy_main_run_active", session },
+    "a failed session": { reason: "workspace_busy_session_failed", session: { ...session, state: "FAILED" } },
+    "another session": { reason: "workspace_busy_session_mismatch", session: { ...session, sandboxName: "sandbox-2" } }
+  };
+
+  function transaction(held: Held) {
+    return {
+      $queryRaw: vi.fn(async () => [{ id: "user-1" }]),
+      chat: {
+        findUnique: vi.fn(async () => ({ userId: "user-1" })),
+        findUniqueOrThrow: vi.fn(async () => ({ userId: "user-1" })),
+        update: vi.fn(async (_args: unknown) => ({}))
+      },
+      modelRun: { count: vi.fn(async () => held.activeMainRuns ?? 0), findFirst: vi.fn(async () => null) },
+      modelRunToolCall: { count: vi.fn(async () => held.unregisteredCommands ?? 0) },
+      user: { update: vi.fn(async () => ({ workspaceBrowserSequence: BigInt(1) })) },
+      workspaceExecution: { count: vi.fn(async () => held.openExecutions ?? 0) },
+      workspacePolicy: { findUnique: vi.fn(async () => ({ enabled: true, version: 3 })) },
+      workspaceRunAttachment: { findMany: vi.fn(async () => []), upsert: vi.fn(async (_args: unknown) => ({})) },
+      workspaceRunBinding: { count: vi.fn(async () => held.liveExports ?? 0), create: vi.fn(async (_args: unknown) => ({})) },
+      workspaceSecret: { findMany: vi.fn(async () => []) },
+      workspaceSession: {
+        create: vi.fn(async () => ({})),
+        findUnique: vi.fn(async () => held.session),
+        update: vi.fn(async (_args: unknown) => ({}))
+      }
+    };
+  }
+  const admission = (followup: boolean) => ({
+    admissionKind: "NORMAL_SEND", chatId: "chat-1", userId: "user-1", workspaceAdmissionPlan: plan, workspaceEnabled: true,
+    normalizedRequest: { workspace: normalized }, ...(followup ? { workspaceFollowup: offer } : {})
+  }) as never;
+
+  it.each(Object.keys(holders))("binds the run to wait for the Workspace held by %s, claiming nothing", async (holder) => {
+    const tx = transaction(holders[holder]!);
+    await expect(insertAcceptedWorkspaceRunBinding(tx as never, admission(true), ids, "claim_or_wait")).resolves.toBe(true);
+    expect(tx.workspaceSession.update).not.toHaveBeenCalled();
+    expect(tx.workspaceRunAttachment.upsert).not.toHaveBeenCalled();
+    expect(tx.workspaceRunBinding.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ modelRunId: "run-1", workspaceSessionId: "ws-1" }) }));
+  });
+
+  it.each(Object.keys(holders))("still refuses a Regenerate's admission held by %s, which waits on the server instead", async (holder) => {
+    const tx = transaction(holders[holder]!);
+    await expect(insertAcceptedWorkspaceRunBinding(tx as never, admission(false), ids))
+      .rejects.toMatchObject({ code: "workspace_busy", name: "WorkspaceRunConflictError" });
+    expect(tx.workspaceRunBinding.create).not.toHaveBeenCalled();
+  });
+
+  it.each(Object.keys(refusals))("refuses the send as before while the Workspace is held by %s", async (holder) => {
+    const { reason, ...held } = refusals[holder]!;
+    const tx = transaction(held);
+    await expect(insertAcceptedWorkspaceRunBinding(tx as never, admission(true), ids, "claim_or_wait"))
+      .rejects.toMatchObject({ code: "workspace_busy", reason });
+    expect(tx.workspaceRunBinding.create).not.toHaveBeenCalled();
+    expect(tx.workspaceSession.update).not.toHaveBeenCalled();
+  });
+
+  it("claims a free session at once, as an ordinary send", async () => {
+    const tx = transaction({ session });
+    await expect(insertAcceptedWorkspaceRunBinding(tx as never, admission(true), ids, "claim_or_wait")).resolves.toBe(false);
+    expect(tx.workspaceSession.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ operationOwner: "run:run-1" }) }));
+  });
+
+  /** One send's admission transaction, with the chat's Workspace held as given and the chat's previous run settled. */
+  function sendTransaction(held: Held, mainRuns: readonly Readonly<Record<string, unknown>>[] = []) {
+    return recordingTransaction({
+      $queryRaw: (call) => {
+        const text = (call as RecordedCall).text ?? "";
+        if (text.includes("FROM \"User\"")) return [{ id: "user-1" }];
+        if (text.includes("FROM \"Chat\"") && text.includes("FOR UPDATE")) return [normalChat];
+        return [];
+      },
+      "chat.findFirst": () => ({ _count: { messages: 2 }, id: "chat-1", title: "Chat" }),
+      "chat.findUnique": () => ({ userId: "user-1" }),
+      "chat.findUniqueOrThrow": () => ({ userId: "user-1" }),
+      "message.create": (args) => ({ id: (args as { data: { id: string } }).data.id }),
+      "modelRun.count": (args) => (args as { where: { workspaceRunBinding?: unknown } }).where.workspaceRunBinding
+        ? held.activeMainRuns ?? 0 : mainRuns.length,
+      "modelRun.create": (args) => ({ createdAt: new Date(), id: (args as { data: { id: string } }).data.id }),
+      // The chat's active main-agent runs, then its latest one.
+      "modelRun.findMany": (args) => (args as { orderBy?: unknown }).orderBy ? [{ id: "run-0" }] : mainRuns,
+      "modelRunToolCall.count": () => held.unregisteredCommands ?? 0,
+      "user.update": () => ({ workspaceBrowserSequence: BigInt(1) }),
+      "workspaceExecution.count": () => held.openExecutions ?? 0,
+      "workspacePolicy.findUnique": () => ({ enabled: true, version: 3 }),
+      "workspaceRunBinding.count": () => held.liveExports ?? 0,
+      "workspaceSession.findUnique": () => held.session
+    });
+  }
+  const sendWithWorkspace = (overrides: Readonly<Record<string, unknown>> = {}) => sendInput({
+    normalizedRequest: { attachmentIds: [], chatId: "chat-1", content, modelId: "model-1", params: {}, provider: "test", workspace: normalized },
+    workspaceAdmissionPlan: plan, workspaceEnabled: true,
+    workspaceFollowup: { admissionKey: offer.admissionKey, predecessorRunId: WORKSPACE_FOLLOWUP_PREVIOUS_RUN, snapshot: { version: 1 } },
+    ...overrides
+  });
+
+  it.each(Object.keys(holders))("accepts the message held by %s and keeps its run waiting behind the previous run", async (holder) => {
+    const recorder = sendTransaction(holders[holder]!);
+    const before = Date.now();
+    await expect(admitPreparingRunWithClient(recorder.client as never, sendWithWorkspace())).resolves.toMatchObject({
+      assistantMessageId: "assistant-message-1", deferredWorkspace: true, runId: "run-1", userMessageId: "user-message-1" });
+    // The user's message is written; the run is created and then waits, its Workspace unclaimed.
+    expect(recorder.calls.some((call) => call.name === "message.create" &&
+      (call.args as { data: { role: string } }).data.role === "user")).toBe(true);
+    expect(recorder.calls.find((call) => call.name === "modelRun.create")?.args)
+      .toMatchObject({ data: { status: "preparing", workspaceWaitPending: false } });
+    expect(recorder.calls.find((call) => call.name === "modelRun.update")?.args)
+      .toEqual({ data: { workspaceWaitPending: true }, where: { id: "run-1" } });
+    expect(recorder.calls.some((call) => call.name === "workspaceSession.update")).toBe(false);
+    const job = recorder.calls.find((call) => call.name === "workspaceFollowup.create")?.args as
+      { data: { deadlineAt: Date; predecessorRunId: string; snapshot: unknown } } | undefined;
+    expect(job?.data).toMatchObject({ admissionKey: offer.admissionKey, modelRunId: "run-1", predecessorRunId: "run-0",
+      snapshot: { version: 1, waitsForWorkspace: true } });
+    expect(job!.data.deadlineAt.getTime() - before).toBeGreaterThanOrEqual(120_000);
+    expect(job!.data.deadlineAt.getTime() - Date.now()).toBeLessThanOrEqual(120_000);
+  });
+
+  it.each(Object.keys(refusals).filter((holder) => holder !== "an active main run"))(
+    "refuses the message held by %s as before, writing nothing that waits", async (holder) => {
+      const { reason, ...held } = refusals[holder]!;
+      const recorder = sendTransaction(held);
+      await expect(admitPreparingRunWithClient(recorder.client as never, sendWithWorkspace()))
+        .rejects.toMatchObject({ code: "workspace_busy", reason });
+      expect(recorder.calls.some((call) => call.name === "workspaceFollowup.create")).toBe(false);
+    });
+
+  it("refuses a send beside an active or waiting main-agent run, whatever holds the Workspace", async () => {
+    for (const run of [{ id: "run-0", workspaceWaitPending: false }, { id: "run-0", workspaceWaitPending: true }]) {
+      const recorder = sendTransaction(holders["a run's export"]!, [run]);
+      await expect(admitPreparingRunWithClient(recorder.client as never, sendWithWorkspace()))
+        .rejects.toMatchObject({ name: "ActiveRunConflictError" });
+      expect(recorder.calls.some((call) => call.name === "message.create")).toBe(false);
+    }
   });
 });

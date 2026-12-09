@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { withWorkspaceSessionExclusive } from "./attachments";
+import { withWorkspaceSessionExclusive, workspaceJoinRefusal } from "./attachments";
 
 function gate() {
   let open!: () => void;
@@ -29,5 +29,19 @@ describe("exclusive Workspace lifecycle steps", () => {
     // Afterwards the session's queue is free again.
     await withWorkspaceSessionExclusive(session, undefined, async () => { entered.push("fourth"); });
     expect(entered).toEqual(["first", "third", "fourth"]);
+  });
+});
+
+describe("why a run cannot join the chat's Workspace", () => {
+  const session = { chatId: "chat-1", operationExpiresAt: null, state: "RUNNING" as const, version: 3 };
+  const noAttachments = { modelRun: { findFirst: async () => null }, workspaceRunAttachment: { findMany: async () => [] } } as never;
+
+  it("tells a run's export apart from the other exclusive owners", async () => {
+    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationOwner: "export:run-0:token" })).toBe("workspace_busy_join_export");
+    for (const owner of ["maintenance:token", "reset:token", "continuation:token", "idle:token", "delete:token", null]) {
+      expect(await workspaceJoinRefusal(noAttachments, { ...session, operationOwner: owner })).toBe("workspace_busy_join_not_run_operation");
+    }
+    expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: new Date(), operationOwner: "run:run-0" }))
+      .toBe("workspace_busy_join_closing");
   });
 });

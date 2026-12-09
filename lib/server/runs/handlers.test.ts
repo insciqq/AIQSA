@@ -35,8 +35,11 @@ import {
   createGetModelRunHandler as createProductionGetModelRunHandler,
   createRegenerateModelRunHandler as createProductionRegenerateModelRunHandler,
   createSendMessageHandler as createProductionSendMessageHandler,
+  REGENERATE_WORKSPACE_RETRY_MS,
+  REGENERATE_WORKSPACE_WAIT_MS,
   type RunHandlerDeps
 } from "./handlers";
+import { WORKSPACE_FOLLOWUP_PREVIOUS_RUN } from "./workspaceFollowupPersistence";
 import {
   WorkspaceRunConflictError,
   ActiveLeafConflictError,
@@ -4830,6 +4833,131 @@ describe("interactive sends on the agent engine", () => {
     expect(provider.requests).toEqual([]);
     expect(native.published).toEqual([]);
     expect(kick).toHaveBeenCalled();
+  });
+
+  /** A Workspace preparation that admits every run, as the installation offers it. */
+  const workspace = { prepare: vi.fn(async (input: { assistantMessageId: string; chatId: string; runId: string; userMessageId: string }) => ({
+    ok: true as const, tools: [], plan: { assistantMessageId: input.assistantMessageId, chatId: input.chatId,
+      expiresAt: new Date(Date.now() + 60_000).toISOString(), policyRevision: 1, runId: input.runId, sandboxName: "fixture",
+      sessionId: "ws_fixture", toolDefinitions: [], userMessageId: input.userMessageId,
+      normalized: { enabled: true as const, imageRef: "fixture", inboxIndexPath: "/workspace/inbox/index.json", internetEnabled: true,
+        maxToolCalls: 64, maxToolRounds: 16, mcpVersion: "fixture", messageManifestPath: "/workspace/inbox/messages/fixture.json",
+        outputDirectory: `/workspace/output/${input.runId}`, projectDirectory: "/workspace/project", runtimeVersion: "fixture",
+        sessionId: "ws_fixture", syncToolTimeoutSeconds: 30, toolCatalogHash: "a".repeat(64), turnTimeoutSeconds: 300 } }
+  })) } as unknown as NonNullable<RunHandlerDeps["workspace"]>;
+  const sendWithWorkspace = (deps: TestRunHandlerDeps, body: Record<string, unknown> = {}) => createSendMessageHandler(deps)(
+    new Request("http://app.local/api/chats/chat-1/messages", {
+      body: JSON.stringify({ admissionId: "next-invocation", content: { blocks: [{ text: "Update that file.", type: "text" }] },
+        modelId: "fake-qsa", provider: "fake", searchPlan: { mode: "all_selected", optionIds: [] }, workspace: { enabled: true }, ...body }),
+      headers: { cookie: authCookie() }, method: "POST"
+    }), { params: { chatId: "chat-1" } });
+
+  it("accepts a send after a settled answer whose Workspace is still handed over, and keeps it waiting", async () => {
+    const { repository, state } = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+    // No answer runs; admission finds the previous answer's files still exported and keeps the run waiting.
+    const create = repository.createRun;
+    repository.createRun = vi.fn(async (input) => ({ ...await create(input), deferredWorkspace: true as const }));
+    repository.getRunOutcomeForUser = async () => ({ id: "run-1", status: "queued", workspacePreparation: true });
+    const native = nativeEngineFake();
+    const kick = vi.fn();
+    const response = await sendWithWorkspace({ ...authDeps, nativeEngine: native.deps, providers: { fake: createFakeProviderAdapter() },
+      repository, workspace, workspaceFollowup: { kick, findAdmission: async () => null } });
+    expect(response.status).toBe(202);
+    // The waiting answer the browser already shows for a successor (`workspacePreparation`), never a 409.
+    expect(await response.json()).toMatchObject({ run: { id: "run-1", status: "queued", workspacePreparation: true } });
+    expect(state.created).toMatchObject({ workspaceFollowup: { admissionKey: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      predecessorRunId: WORKSPACE_FOLLOWUP_PREVIOUS_RUN, snapshot: { native: {}, version: 1 } } });
+    expect(native.published).toEqual([]);
+    expect(kick).toHaveBeenCalled();
+  });
+
+  it("offers no Workspace wait to a send without a Workspace, without follow-ups, or beside a running answer", async () => {
+    const plain = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+    const quiet = await sendWithWorkspace({ ...authDeps, nativeEngine: nativeEngineFake().deps, providers: { fake: createFakeProviderAdapter() },
+      repository: plain.repository, workspace, workspaceFollowup: { kick: vi.fn(), findAdmission: async () => null } },
+    { workspace: { enabled: false } });
+    expect(quiet.status).toBe(200);
+    await quiet.text();
+    expect(plain.state.created?.workspaceFollowup).toBeUndefined();
+
+    const unwired = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+    const direct = await sendWithWorkspace({ ...authDeps, nativeEngine: nativeEngineFake().deps, providers: { fake: createFakeProviderAdapter() },
+      repository: unwired.repository, workspace });
+    await direct.text();
+    expect(unwired.state.created?.workspaceFollowup).toBeUndefined();
+
+    // A second message while one waits, or while an answer streams, follows today's rules: refused, nothing admitted.
+    for (const running of [{ status: "preparing", workspaceWaitPending: true }, { status: "streaming" }]) {
+      const busy = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+      busy.repository.findRecentActiveRunForChat = async () => ({ ...activeRunRecord({ chatId: "chat-1", status: running.status }),
+        ...("workspaceWaitPending" in running ? { workspaceWaitPending: true } : {}) });
+      const refused = await sendWithWorkspace({ ...authDeps, nativeEngine: nativeEngineFake().deps, providers: { fake: createFakeProviderAdapter() },
+        repository: busy.repository, workspace, workspaceFollowup: { kick: vi.fn(), findAdmission: async () => null } });
+      expect(refused.status).toBe(409);
+      expect(await refused.json()).toMatchObject({ error: "active_run_in_progress" });
+      expect(busy.state.created).toBeNull();
+    }
+  });
+
+  describe("a Regenerate while the previous answer's Workspace is handed over", () => {
+    const regenerateRequest = () => new Request("http://app.local/api/messages/assistant-message-1/regenerate", {
+      body: JSON.stringify({ modelId: "fake-qsa", provider: "fake" }), headers: { cookie: authCookie() }, method: "POST"
+    });
+    /** A Regenerate whose admission attempt `n` (from 1) the Workspace refuses for `refusal(n)`, or admits on null. */
+    function busyRegeneration(refusal: (attempt: number) => string | null) {
+      const memory = createMemoryRepository(entitledFakeModel, [], null, toolCallingModel);
+      const regenerateRun = memory.repository.createRegenerationRun;
+      const attempts: number[] = [];
+      memory.repository.createRegenerationRun = vi.fn(async (input) => {
+        attempts.push(Date.now());
+        const reason = refusal(attempts.length);
+        if (reason) throw new WorkspaceRunConflictError("workspace_busy", reason);
+        return regenerateRun(input);
+      });
+      const POST = createRegenerateModelRunHandler({ ...authDeps, nativeEngine: nativeEngineFake().deps,
+        providers: { fake: createFakeProviderAdapter() }, repository: memory.repository });
+      return { attempts, memory, POST };
+    }
+
+    it("waits on the server, one admission at a time, and regenerates once the Workspace frees", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const reasons = ["workspace_busy_join_export", "workspace_busy_live_export", "workspace_busy_join_closing"];
+        const { attempts, memory, POST } = busyRegeneration((attempt) => reasons[attempt - 1] ?? null);
+        const pending = POST(regenerateRequest(), { params: { messageId: "assistant-message-1" } });
+        await vi.advanceTimersByTimeAsync(3 * REGENERATE_WORKSPACE_RETRY_MS);
+        const response = await pending;
+        expect(response.status).toBe(200);
+        await response.text();
+        expect(attempts).toHaveLength(4);
+        // Each attempt is its own admission, a pause apart: nothing is held while it waits.
+        expect(attempts.slice(1).map((at, index) => at - attempts[index]!)).toEqual(Array(3).fill(REGENERATE_WORKSPACE_RETRY_MS));
+        expect(memory.state.regenerated).not.toBeNull();
+      } finally { vi.useRealTimers(); }
+    });
+
+    it("returns today's refusal once the short wait is over", async () => {
+      vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+      try {
+        const { attempts, POST } = busyRegeneration(() => "workspace_busy_live_export");
+        const started = Date.now();
+        const pending = POST(regenerateRequest(), { params: { messageId: "assistant-message-1" } });
+        await vi.advanceTimersByTimeAsync(REGENERATE_WORKSPACE_WAIT_MS + 5 * REGENERATE_WORKSPACE_RETRY_MS);
+        const response = await pending;
+        expect([response.status, await response.json()]).toEqual([409, { error: "workspace_busy" }]);
+        expect(REGENERATE_WORKSPACE_WAIT_MS).toBeLessThanOrEqual(15_000);
+        expect(attempts.at(-1)! - started).toBeLessThanOrEqual(REGENERATE_WORKSPACE_WAIT_MS);
+        expect(attempts.length).toBe(REGENERATE_WORKSPACE_WAIT_MS / REGENERATE_WORKSPACE_RETRY_MS + 1);
+      } finally { vi.useRealTimers(); }
+    });
+
+    it.each(["workspace_busy_join_not_run_operation", "workspace_busy_open_work", "workspace_busy_session_failed",
+      "workspace_busy_main_run_active", "workspace_busy_join_no_active_run"])("refuses at once when the Workspace is held by %s", async (reason) => {
+      const { attempts, POST } = busyRegeneration(() => reason);
+      const response = await POST(regenerateRequest(), { params: { messageId: "assistant-message-1" } });
+      expect([response.status, await response.json()]).toEqual([409, { error: "workspace_busy" }]);
+      expect(attempts).toHaveLength(1);
+    });
   });
 
   it("refuses a model without verified tool calling visibly, before creating a run", async () => {

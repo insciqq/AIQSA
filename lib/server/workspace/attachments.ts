@@ -30,6 +30,8 @@ import { WORKSPACE_OPERATION_LEASE_MS, lockWorkspaceSession, workspaceRunOperati
  */
 
 const RUN_OWNER_PREFIX = "run:";
+/** A run's export capture (`ownExportClaim` in `coordinator.ts`). */
+const EXPORT_OWNER_PREFIX = "export:";
 const ACTIVE_RUN_STATUSES = ["preparing", "queued", "in_progress", "streaming"] as const;
 /** The run statuses whose attachment still holds guest authority; a row of a run in any other status is stale. */
 export const WORKSPACE_ATTACHMENT_ACTIVE_RUN_STATUSES = ACTIVE_RUN_STATUSES;
@@ -126,11 +128,17 @@ export async function joinWorkspaceRunOperation(
   return true;
 }
 
-/** Why `joinWorkspaceRunOperation` refused this session, as a stable log code (content-free). */
+/**
+ * Why `joinWorkspaceRunOperation` refused this session, as a stable log code (content-free). A run's export
+ * (`export:<run>:<token>`) has its own code: it only hands the previous answer's files over, so a send waits for it,
+ * while every other exclusive owner refuses (`WORKSPACE_HELD_IN_PASSING`, `lib/server/runs/workspaceFollowupPersistence.ts`).
+ */
 export async function workspaceJoinRefusal(
   tx: Prisma.TransactionClient | PrismaClient, session: SessionFence & Pick<WorkspaceSession, "operationExpiresAt" | "state">
 ): Promise<string> {
-  if (!isWorkspaceRunOperation(session.operationOwner)) return "workspace_busy_join_not_run_operation";
+  if (!isWorkspaceRunOperation(session.operationOwner)) {
+    return session.operationOwner?.startsWith(EXPORT_OWNER_PREFIX) ? "workspace_busy_join_export" : "workspace_busy_join_not_run_operation";
+  }
   if (session.operationExpiresAt !== null) return "workspace_busy_join_closing";
   if (session.state === "DELETING" || session.state === "FAILED") return "workspace_busy_join_session_state";
   const attached = await currentWorkspaceAttachments(tx, session);
