@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { captureRunObservation } from "@/tests/support/runObservation";
 import { createFakeComputerOps } from "../connect/fakeComputerOps.testFixtures";
 import { freezeComputerBinding } from "../tools/computerBinding";
+import { WorkspaceRuntimeError } from "../workspace/runtime";
+import { failurePayload } from "./execution";
 import { NATIVE_RUN_INTERRUPTED, reconcileNativeRuns, type NativeOrphanRun, type NativeRecoveryDeps } from "./recovery";
 
 const workspace = { enabled: true, sessionId: "session-1" };
@@ -18,7 +20,7 @@ function deps(orphans: readonly NativeOrphanRun[], live: readonly string[] = [])
     liveRunIds: () => live,
     repository: { failRun: vi.fn(async () => true) },
     runs: { complete: vi.fn(async () => true) },
-    workspace: { settle: vi.fn(async () => ({}) as never) }
+    workspace: { recoverHandoff: vi.fn(async () => ({ status: "ready" as const })), settle: vi.fn(async () => ({}) as never) }
   } satisfies NativeRecoveryDeps;
   return value;
 }
@@ -41,10 +43,31 @@ describe("native run recovery", () => {
     expect(ops.endedRuns).toEqual([{ deviceId: "0b6f1c2e-6a49-4c3e-9a51-3f1f0d2b7c11", runId: "run-computer", userId: "user" }]);
   });
 
-  it("completes a run whose answer was published before the process stopped", async () => {
+  it("completes a run whose answer was published before the process stopped, once its hand-off released the Workspace", async () => {
     const recovery = deps([orphan("run-2", { answerCompletedAt: new Date() })]);
     await reconcileNativeRuns(recovery);
+    expect(recovery.workspace.recoverHandoff).toHaveBeenCalledWith({ runId: "run-2", userId: "user", workspace });
+    expect(recovery.workspace.settle).not.toHaveBeenCalled();
     expect(recovery.runs.complete).toHaveBeenCalledWith({ assistantMessageId: "answer-run-2", chatId: "chat", runId: "run-2", userId: "user" });
+    expect(recovery.workspace.recoverHandoff.mock.invocationCallOrder[0]).toBeLessThan(recovery.runs.complete.mock.invocationCallOrder[0]!);
+    expect(recovery.repository.failRun).not.toHaveBeenCalled();
+  });
+
+  it.each(["workspace_output_limit_exceeded", "workspace_execution_cleanup_failed"] as const)(
+    "fails a published answer whose hand-off failed with %s, with the wording the live run shows (review 2026-12-09)", async (code) => {
+      const recovery = deps([orphan("run-9", { answerCompletedAt: new Date() })]);
+      recovery.workspace.recoverHandoff.mockRejectedValueOnce(new WorkspaceRuntimeError(code));
+      await expect(reconcileNativeRuns(recovery)).resolves.toBe(1);
+      expect(recovery.runs.complete).not.toHaveBeenCalled();
+      expect(recovery.repository.failRun).toHaveBeenCalledExactlyOnceWith("run-9", "answer-run-9",
+        failurePayload(new WorkspaceRuntimeError(code), true, true), { recoveryTerminal: true });
+    });
+
+  it("leaves a published answer to the next pass when its hand-off could not be read", async () => {
+    const recovery = deps([orphan("run-10", { answerCompletedAt: new Date() })]);
+    recovery.workspace.recoverHandoff.mockRejectedValueOnce(new Error("database"));
+    await expect(reconcileNativeRuns(recovery)).resolves.toBe(0);
+    expect(recovery.runs.complete).not.toHaveBeenCalled();
     expect(recovery.repository.failRun).not.toHaveBeenCalled();
   });
 

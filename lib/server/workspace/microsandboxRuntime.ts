@@ -115,8 +115,10 @@ type McpHolder = { mcp?: McpConnection; mcpOpening?: Promise<McpConnection> };
 /** A guest's live browser streamers (exec id -> the run that started it) on their own MCP connection. */
 type LiveChannel = McpHolder & { execs: Map<string, string>; idle?: ReturnType<typeof setTimeout> };
 
+/** A tool call this runner is serving, from before its guest is looked up until it settles (`cancelToolCall`). */
+type ToolCallCancellation = Readonly<{ controller: AbortController; modelRunId: string; runtimeSandboxId: string }>;
+
 type LocalSession = McpHolder & {
-  activeCalls: Map<string, Readonly<{ controller: AbortController; modelRunId: string }>>;
   execOwners: Map<string, Readonly<{ agentId: string; modelRunId: string }>>;
   /** The live browser channel's own MCP connection and its streamers by run (`browserLive`). */
   live?: LiveChannel;
@@ -172,6 +174,10 @@ export const WORKSPACE_ATTACH_TIMEOUT_MS = 10_000;
  */
 export const WORKSPACE_ATTACH_RETRY_DELAY_MS = 1_500;
 
+function toolCallKey(sessionId: string, modelRunToolCallId: string): string {
+  return `${sessionId}\u0000${modelRunToolCallId}`;
+}
+
 /** A pause the caller's stop ends at once, as a cancellation. */
 function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -182,20 +188,23 @@ function pause(milliseconds: number, signal: AbortSignal | undefined): Promise<v
   });
 }
 
-/** The class each VM status `runningSession` neither attaches to nor restarts is recorded as; any other is `SandboxStatusOther`. */
-const UNATTACHABLE_STATUS_CLASSES: ReadonlyMap<string, string> = new Map([
-  ["draining", "SandboxStatusDraining"], ["paused", "SandboxStatusPaused"]
-]);
-
-/**
- * The cause of an attach refused for the VM's status: its fixed class names the
- * status (`cause_class` of the record), so the log tells it from a failed attach.
+/*
+ * The cause of an attach refused for the VM's status, one class per status `runningSession` neither attaches to nor
+ * restarts: its literal name is the record's `cause_class`, so the log tells it from a failed attach.
  */
-class UnattachableSandboxStatus extends Error {
-  constructor(status: string) {
-    super("workspace_sandbox_status");
-    this.name = UNATTACHABLE_STATUS_CLASSES.get(status) ?? "SandboxStatusOther";
-  }
+class SandboxStatusDraining extends Error {
+  constructor() { super("workspace_sandbox_status"); this.name = "SandboxStatusDraining"; }
+}
+class SandboxStatusPaused extends Error {
+  constructor() { super("workspace_sandbox_status"); this.name = "SandboxStatusPaused"; }
+}
+/** A status this SDK pin does not name. */
+class SandboxStatusOther extends Error {
+  constructor() { super("workspace_sandbox_status"); this.name = "SandboxStatusOther"; }
+}
+
+function unattachableSandboxStatus(status: string): Error {
+  return status === "draining" ? new SandboxStatusDraining() : status === "paused" ? new SandboxStatusPaused() : new SandboxStatusOther();
 }
 
 /**
@@ -687,6 +696,11 @@ export async function loadPinnedOfficialWorkspaceToolCatalog(): Promise<Workspac
 
 export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
   private readonly sessions = new Map<string, LocalSession>();
+  /**
+   * Calls by session and call id, registered before the guest is looked up: an abort that arrives while the attach
+   * still waits stops the call there, before anything is dispatched (review 2026-12-09).
+   */
+  private readonly toolCalls = new Map<string, ToolCallCancellation>();
   private readonly initializing = new Map<string, Promise<WorkspaceRuntimeSession>>();
   private skills: WorkspaceSkillRunState | undefined;
 
@@ -981,7 +995,7 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
       // Retain exact cleanup authority before any fallible initialization.
       // A failed stop must not discard the only acquired runtime identity.
       acquired = {
-        activeCalls: new Map(), execOwners: new Map(),
+        execOwners: new Map(),
         imageRef: input.imageRef, runtimeSandboxId: sandbox.id, sandbox, sandboxName: input.sandboxName
       };
       this.sessions.set(input.sessionId, acquired);
@@ -1052,7 +1066,7 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
           ? await handle.connectOrStart({ detached: true })
           : null;
       if (!sandbox) {
-        throw new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: new UnattachableSandboxStatus(observedState) });
+        throw new WorkspaceRuntimeError("workspace_runtime_unavailable", { factsOf: unattachableSandboxStatus(observedState) });
       }
       if (sandbox.id !== input.runtimeSandboxId || sandbox.name !== sandboxName) {
         throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
@@ -1062,7 +1076,6 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
       // connected; share its calls, owners and guide installation.
       const current = this.sessions.get(input.sessionId);
       const session: LocalSession = (current?.runtimeSandboxId === input.runtimeSandboxId ? current : cached) ?? {
-        activeCalls: new Map(),
         execOwners: new Map(),
         runtimeSandboxId: input.runtimeSandboxId,
         sandbox,
@@ -1393,6 +1406,23 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
   }
 
   async callBoundTool(input: Parameters<WorkspaceRuntime["callBoundTool"]>[0]): Promise<WorkspaceToolResult> {
+    // The call can be cancelled by its id (`cancelToolCall`) from now on, its attach included.
+    const controller = new AbortController();
+    const abort = () => controller.abort(input.signal?.reason);
+    if (input.signal?.aborted) abort();
+    else input.signal?.addEventListener("abort", abort, { once: true });
+    const key = toolCallKey(input.sessionId, input.modelRunToolCallId);
+    const call: ToolCallCancellation = { controller, modelRunId: input.modelRunId, runtimeSandboxId: input.runtimeSandboxId };
+    this.toolCalls.set(key, call);
+    try {
+      return await this.callRegisteredTool(input, controller);
+    } finally {
+      input.signal?.removeEventListener("abort", abort);
+      if (this.toolCalls.get(key) === call) this.toolCalls.delete(key);
+    }
+  }
+
+  private async callRegisteredTool(input: Parameters<WorkspaceRuntime["callBoundTool"]>[0], controller: AbortController): Promise<WorkspaceToolResult> {
     if (!workspaceToolIsAllowed(input.originalName)) {
       throw new WorkspaceRuntimeError("workspace_runtime_incompatible");
     }
@@ -1414,7 +1444,7 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
     };
     // Only this preflight can mint a retryable no-dispatch proof. Anything
     // thrown by callTool below is an ambiguous dispatch and never upgraded.
-    const session = await this.runningSession(input).catch((error: unknown) => {
+    const session = await this.runningSession({ ...input, signal: controller.signal }).catch((error: unknown) => {
       // The guest is gone, or could not be reached or started.
       if (error instanceof WorkspaceRuntimeError && error.code === "workspace_session_lost") {
         return refused(new WorkspaceRuntimeError("workspace_session_lost_before_dispatch"), "state_sandbox_unavailable");
@@ -1437,16 +1467,12 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
       }
     }
 
-    const controller = new AbortController();
     const observeAbort = observeWorkspaceAbort();
     const requestTimeoutMs = this.config.syncToolTimeoutSeconds * 1_000 + 5_000;
     const onAbort = () => observeAbort({ stage: "delivery", deadline_kind: "sdk_request", timeout_ms: requestTimeoutMs,
       abort_source: input.signal?.aborted && controller.signal.reason === input.signal.reason ? "parent_signal" : "unknown" });
     controller.signal.addEventListener("abort", onAbort, { once: true });
     if (input.signal?.aborted) observeAbort({ stage: "before_start", abort_source: "unknown", deadline_kind: "sdk_request", timeout_ms: requestTimeoutMs });
-    const abort = () => controller.abort(input.signal?.reason);
-    input.signal?.addEventListener("abort", abort, { once: true });
-    session.activeCalls.set(input.modelRunToolCallId, { controller, modelRunId: input.modelRunId });
     let finishRequest: ReturnType<typeof beginWorkspaceToolStage> | undefined;
     try {
       const argumentsWithIdentity = injectWorkspaceToolArguments({
@@ -1557,16 +1583,15 @@ export class MicrosandboxWorkspaceRuntime implements WorkspaceRuntime {
       }
       throw retainWorkspaceFailureCause(new WorkspaceRuntimeError("workspace_tool_outcome_unknown"), cause);
     } finally {
-      input.signal?.removeEventListener("abort", abort);
       controller.signal.removeEventListener("abort", onAbort);
-      session.activeCalls.delete(input.modelRunToolCallId);
     }
   }
 
   async cancelToolCall(input: Parameters<WorkspaceRuntime["cancelToolCall"]>[0]): Promise<void> {
+    // First, before the session lookup: a call still attaching may run where this runner holds no session yet.
+    const call = this.toolCalls.get(toolCallKey(input.sessionId, input.modelRunToolCallId));
+    if (call?.modelRunId === input.modelRunId && call.runtimeSandboxId === input.runtimeSandboxId) call.controller.abort();
     const session = this.session(input.sessionId, input.runtimeSandboxId);
-    const active = session.activeCalls.get(input.modelRunToolCallId);
-    if (active?.modelRunId === input.modelRunId) active.controller.abort();
     // Best effort only: the application's terminal settlement proves
     // quiescence through the durable registry and falls back to a VM stop.
     await this.terminateExecutionIds(session, this.cachedExecutionIds(session, input.modelRunId))

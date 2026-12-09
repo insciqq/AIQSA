@@ -2174,6 +2174,27 @@ describe("attaching to a Workspace VM (production audit 2026-12-09)", () => {
     expect(attachRetries(records)).toEqual([]);
   });
 
+  it.each(["cached", "not yet cached"] as const)(
+    "cancels a call by its id while its attach waits to try again, so nothing is dispatched (session %s; review 2026-12-09)", async (cache) => {
+      const value = fixture();
+      if (cache === "cached") await value.runtime.ensureSession(ensureInput);
+      value.handle.connectWithTimeout.mockClear().mockRejectedValueOnce(unreachable());
+      const writer = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+      try {
+        const pending = value.runtime.callBoundTool(callInput).then(() => undefined, (error: unknown) => error);
+        await vi.waitFor(() => expect(value.handle.connectWithTimeout).toHaveBeenCalledOnce());
+        // The runner's abort route (`runnerServer.ts`) while the attach pauses before its second connect.
+        const cancelled = await value.runtime.cancelToolCall({ modelRunId: callInput.modelRunId,
+          modelRunToolCallId: callInput.modelRunToolCallId, runtimeSandboxId, sessionId }).then(() => undefined, (error: unknown) => error);
+        // A runner that holds no session for it still refuses the abort as before, after stopping the call.
+        if (cache === "cached") expect(cancelled).toBeUndefined();
+        else expect(cancelled).toMatchObject({ code: "workspace_session_lost" });
+        expect(await pending).toMatchObject({ code: "workspace_tool_cancelled" });
+      } finally { writer.mockRestore(); }
+      expect(value.handle.connectWithTimeout).toHaveBeenCalledOnce();
+      expect(sdk.callTool).not.toHaveBeenCalled();
+    });
+
   it.each(["connect", "pause"] as const)("does not attach again once the caller stopped during the %s", async (moment) => {
     const value = fixture();
     const controller = new AbortController();

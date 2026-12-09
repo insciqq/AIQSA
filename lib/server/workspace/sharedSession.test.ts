@@ -522,6 +522,17 @@ describe("a Workspace session shared by attached runs", () => {
     expect(f.detached).toEqual([]);
   });
 
+  it("fails the hand-off as an unconfirmed cleanup when a failed claim's settlement leaves the run attached (review 2026-12-09)", async () => {
+    const f = sharedFixture();
+    vi.spyOn(f.repository, "claimExport").mockRejectedValueOnce(new Error("synthetic_database_outage"));
+    // The run's processes stop with proof, but its detach does not commit: it stays attached beside the sub-agent.
+    vi.mocked(f.repository.detachRun!).mockResolvedValueOnce(false);
+    await expect(f.coordinator.handoff({ runId: MAIN, userId: "user_1", workspace: workspaceOf(MAIN) }))
+      .rejects.toMatchObject({ code: "workspace_execution_cleanup_failed" });
+    expect(f.repository.detachRun).toHaveBeenCalledOnce();
+    expect(f.attached.has(MAIN)).toBe(true);
+  });
+
   it("fences the other runs before a shared export's unproven stop, and ends them before the VM resumes", async () => {
     const f = sharedFixture({ agentStop: "unknown" });
     await expect(f.coordinator.handoff({ runId: MAIN, userId: "user_1", workspace: workspaceOf(MAIN) })).resolves.toEqual({ status: "ready" });
