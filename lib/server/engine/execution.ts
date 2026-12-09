@@ -1195,7 +1195,13 @@ function nativeRunResponse(input: NativeRunExecutionInput): Response {
         await live?.end("run_finished");
         if (workspace && input.workspace) {
           const handoff = await input.workspace.handoff({ onActivity: onWorkspaceActivity, runId, signal, userId: input.userId, workspace });
-          if (handoff.status !== "ready") throw new EngineFailure("workspace_operation_stale", "The Workspace could not hand off this turn.");
+          if (handoff.status === "export_retrying") {
+            // An export failure keeps the answer (production 2026-12-09): the run completes, export recovery retries the
+            // files and the answer shows their status. Health still counts the failure from this error-level record.
+            logEvent("run_execution", { adapterKind: snapshot.model.adapterKind, code: handoff.failure.code, connectionId: snapshot.connectionId,
+              duration_ms: Math.max(0, now() - startedAt), error: handoff.failure, outcome: "failed", providerFamily: snapshot.providerFamily,
+              providerModelId: snapshot.providerModelId, run_id: runId, stage: "completion" });
+          } else if (handoff.status !== "ready") throw new EngineFailure("workspace_operation_stale", "The Workspace could not hand off this turn.");
         }
         // The terminal write's own record: Admin Health counts settled runs from it.
         const completion = await settleRunWrite(() => engine.runs.complete(scope)).catch((writeError: unknown) => {

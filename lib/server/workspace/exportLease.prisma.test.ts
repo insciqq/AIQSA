@@ -1191,7 +1191,7 @@ describe("Prisma Workspace export behind a held chat row", () => {
     }
   }, 90_000);
 
-  it("fails a handoff whose chat row stays held past its lease with the lock timeout as cause, sealing nothing", async () => {
+  it("leaves to export recovery a handoff whose chat row stays held past its lease, with the lock timeout as cause, sealing nothing", async () => {
     const live = await liveRunWithReport();
     try {
       const base = createPrismaWorkspaceCoordinatorRepository(prisma);
@@ -1199,8 +1199,9 @@ describe("Prisma Workspace export behind a held chat row", () => {
       const heldSeal = heldBefore(base.sealOutputCapture, live, 12_000);
       const coordinator = createWorkspaceCoordinator({ config, exportLeaseMs: 4_000, registry: createPrismaWorkspaceExecutionRegistry(prisma),
         runtime: live.runtime, storage: createMemoryStorageAdapter(), repository: { ...base, sealOutputCapture: heldSeal.step } });
+      // The answer completes (an export failure keeps it): the failure rides on the result for its record.
       const handoff = await exportRecords(() => coordinator.handoff({ runId: live.runId, userId: live.userId, workspace: live.workspace })
-        .then(() => null, (error: unknown) => error));
+        .then((result) => result.status === "export_retrying" ? result.failure : result, (error: unknown) => error));
       try {
         // Still held: the failure never waited for the holder.
         expect(heldSeal.holds).toHaveLength(1);
