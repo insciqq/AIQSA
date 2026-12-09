@@ -87,7 +87,7 @@ describe("durable code MCP effect identity", () => {
 
   it("finds, as a model call is about to be sent, the branch's guest call it repeats, in both digest forms (review 2026-12-09)", async () => {
     const after = new Date("2026-12-09T10:00:00Z");
-    const $queryRaw = vi.fn(async () => [{ unknownAfter: after }]);
+    const $queryRaw = vi.fn(async (): Promise<Array<{ unknownAfter: Date | null }>> => [{ unknownAfter: after }]);
     expect(await codeMcpUnknownAfter({ $queryRaw } as unknown as PrismaClient, { chatId: "chat", key, runId: "run", userId: "owner" }))
       .toEqual(after);
     const sql = ($queryRaw.mock.calls[0] as unknown as [Prisma.Sql])[0];
