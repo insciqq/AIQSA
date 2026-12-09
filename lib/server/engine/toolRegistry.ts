@@ -47,7 +47,8 @@ import { createFetchUrlSession, type FetchUrlBrowserStep, type FetchUrlSession, 
 import { FETCH_URL_TOOL_NAME, fetchUrlActivityFacts, fetchUrlToolsForRequest, isFetchUrlPlan } from "../tools/fetchUrlPlan";
 import { patchActivityChanges, patchActivityEntry, planActivityEntry } from "../tools/harnessActivity";
 import type { HarnessToolEffects } from "../tools/harnessTool";
-import { imageGenerationTool } from "../tools/imageGeneration";
+import { createHeldResultImages } from "../tools/heldResultImages";
+import { IMAGE_GENERATION_TOOL_NAME, imageGenerationTool } from "../tools/imageGeneration";
 import { executeMonitoringVerdict, monitoringVerdictTool } from "../tools/monitoringVerdict";
 import {
   createPastChatsCallBudget,
@@ -550,10 +551,16 @@ export async function buildToolRegistry(input: ToolRegistryInput): Promise<ToolR
   if (clientTools && request.imagePlan && input.services.images) {
     const definition = imageGenerationTool(request.imagePlan);
     const service = input.services.images;
+    // A vision model whose route renders result images sees each image it made with that call's result, in the request room
+    // its other image tools share (operator decision 2026-12-09); elsewhere the result says it has not seen the image.
+    const held = request.modelCapabilities.vision && input.resultImages === true
+      ? createHeldResultImages({ allowance: imageAllowance, request, runId: input.runId, toolName: IMAGE_GENERATION_TOOL_NAME })
+      : undefined;
     add({ activity: named(definition, "Images"), definition, effects: "external", observationSource: "workspace",
       execute: async (execution) => {
         try {
-          return await service.execute(execution.call, context(execution), execution.signal);
+          return await service.execute(execution.call, context(execution), execution.signal,
+            held ? { view: { held, round: execution.round } } : undefined);
         } catch (error) {
           // A failure before the dispatch claim sent nothing, and a provider rejection proves no image was made: an
           // ordinary error the model can correct, explain or answer around, never an unknown effect. Any other failure
@@ -564,6 +571,10 @@ export async function buildToolRegistry(input: ToolRegistryInput): Promise<ToolR
             name: execution.call.name, status: "error" };
         }
       } });
+    if (held) {
+      const previous = images;
+      images = { attached: (item) => held.images.attached(item) ?? previous?.attached(item), note: previous?.note ?? IMAGE_REFERENCE_NOTE };
+    }
   }
 
   if (clientTools && request.artifactTool && input.services.artifacts) {

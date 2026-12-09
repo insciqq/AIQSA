@@ -7,7 +7,8 @@ import { decryptProviderCredentialSecret } from "../providers/credentialSecrets"
 import { getSecretEncryptionKey } from "../secrets/envelope";
 import { resolveChatAccess } from "../chats/access";
 import { runBindingOwner, turnsOfMainRuns } from "../subagents/nesting";
-import { IMAGE_GENERATION_CALLS_PER_ANSWER, IMAGE_GENERATION_TOOL_NAME } from "../tools/imageGeneration";
+import { GENERATED_IMAGE_SEEN_NOTE, GENERATED_IMAGE_UNSEEN_NOTE, IMAGE_GENERATION_CALLS_PER_ANSWER, IMAGE_GENERATION_TOOL_NAME } from "../tools/imageGeneration";
+import type { HeldResultImages } from "../tools/heldResultImages";
 import type { ModelToolCall, ToolExecutionContext, ToolExecutionResult } from "../tools/types";
 import { isStoredObjectMissingError, isStoredObjectTooLargeError, type StorageAdapter } from "../uploads/storage";
 import { convertRasterForProvider, ProviderRasterConversionError, providerRasterNeedsConversion } from "../uploads/providerRasterConversion";
@@ -33,11 +34,16 @@ const object = (value: unknown): value is Record<string, unknown> => typeof valu
 type ImageToolContext = Omit<ToolExecutionContext, "request"> & {
   request: Pick<ToolExecutionContext["request"], "chatId" | "imagePlan" | "imageReferences">;
 };
+/** Where the answer model sees the image a call made, with that call's result: the run's holder and the call's loop round. */
+export type GeneratedImageView = Readonly<{ held: Pick<HeldResultImages, "hold" | "prepare">; round: number }>;
 type ImageExecutionOptions = {
   /** Atomically authorize the one paid dispatch after input checks. */
   beforeDispatch?: () => Promise<void>;
   beforeSettlement?: (tx: Prisma.TransactionClient) => Promise<void>;
+  /** The result as published, before any preview is held: it says the pixels are not attached. */
   onResult?: (tx: Prisma.TransactionClient, result: ToolExecutionResult) => Promise<void>;
+  /** Absent where the answer model cannot see a result's image (no vision, a route that renders none). */
+  view?: GeneratedImageView;
 };
 
 /** Connection loss, pool exhaustion, or an expired, timed-out, conflicting or
@@ -72,11 +78,42 @@ function databaseFields(error: unknown): Pick<EventFields["image_execution"], "p
   return { ...(code === "unknown" ? {} : { prisma_code: code }), ...(kind ? { db_failure: kind } : {}) };
 }
 
-function result(call: ModelToolCall, image: ThreadGeneratedImage): ToolExecutionResult {
-  return { callId: call.id, name: call.name, status: "complete", content: [{ type: "json", value: {
-    image_id: image.attachmentId, width: image.width, height: image.height,
-    source_image_ids: image.sourceAttachmentIds, displayed_in_chat: true
-  } }], artifacts: [{ type: "artifact", data: { artifactType: "image", payload: image } }] };
+/** What the model reads; `pixelsAttached` only when a preview of the image is held for exactly this text. */
+function resultValue(image: ThreadGeneratedImage, pixelsAttached: boolean) {
+  return { image_id: image.attachmentId, width: image.width, height: image.height, source_image_ids: image.sourceAttachmentIds,
+    displayed_in_chat: true, pixels_attached: pixelsAttached, note: pixelsAttached ? GENERATED_IMAGE_SEEN_NOTE : GENERATED_IMAGE_UNSEEN_NOTE };
+}
+
+function result(call: ModelToolCall, image: ThreadGeneratedImage, pixelsAttached: boolean): ToolExecutionResult {
+  return { callId: call.id, name: call.name, status: "complete", content: [{ type: "json", value: resultValue(image, pixelsAttached) }],
+    artifacts: [{ type: "artifact", data: { artifactType: "image", payload: image } }] };
+}
+
+/**
+ * Shows the answer model the image a call made with the call's own result (operator decision 2026-12-09), so it reads the
+ * pixels in the round it reads the JSON: a preview fitted like any result image (`rasterPreview`), held in the run's request
+ * room (`createHeldResultImages`) for the exact text of the result that says so (`JSON.stringify`, `toolResultOutputText`).
+ * The image is already the user's, so this never throws: no holder, no decode slot in time, a preview that fails or times out
+ * (Stop included), or no room left all answer false, and the result says the model has not seen the image.
+ */
+async function viewImage(view: GeneratedImageView | undefined, call: ModelToolCall, image: ThreadGeneratedImage,
+  load: (signal: AbortSignal) => Promise<Uint8Array | null>, signal?: AbortSignal): Promise<boolean> {
+  if (!view) return false;
+  let release: (() => void) | null = null;
+  try {
+    release = await view.held.prepare(signal);
+    if (!release) return false;
+    const bounded = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(WORKSPACE_IMAGE_LIMITS.timeoutMs)]);
+    const bytes = await load(bounded);
+    if (!bytes) return false;
+    const preview = await rasterPreview(Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength),
+      image.mimeType, bounded);
+    return view.held.hold(call, view.round, preview, JSON.stringify(resultValue(image, true)));
+  } catch {
+    return false;
+  } finally {
+    release?.();
+  }
 }
 
 /** One durable tool call owns one paid dispatch and at most one immutable image. */
@@ -202,15 +239,23 @@ export function createPrismaImageGenerationService(prisma: PrismaClient, storage
         return Boolean(model && credential);
       } catch { return false; }
     },
-    async restore(call: ModelToolCall, context: ImageToolContext): Promise<ToolExecutionResult | null> {
+    /** The image an earlier execution of this call published; with `view`, read back from storage for the model to see. */
+    async restore(call: ModelToolCall, context: ImageToolContext, view?: GeneratedImageView, signal?: AbortSignal): Promise<ToolExecutionResult | null> {
       if (!context.persistedToolCallId || !context.runId || !context.userId) return null;
       const attachment = await prisma.attachment.findFirst({ where: {
         imageToolCallId: context.persistedToolCallId, producerModelRunId: context.runId,
         chatId: context.request.chatId, origin: "IMAGE_OUTPUT", status: "ready"
-      }, select: { metadata: true } });
+      }, select: { byteSize: true, checksum: true, metadata: true, storageKey: true } });
       if (!attachment || !await resolveChatAccess(prisma, { chatId: context.request.chatId, userId: context.userId })) return null;
       const image = object(attachment.metadata) ? decodeThreadGeneratedImage(attachment.metadata.image) : null;
-      return image ? result(call, image) : null;
+      if (!image) return null;
+      // No bytes are in memory here: a stored object that is missing, changed or too large leaves the model without pixels.
+      return result(call, image, await viewImage(view, call, image, async (bounded) => {
+        if (attachment.byteSize < 1 || attachment.byteSize > WORKSPACE_IMAGE_LIMITS.maxBytes) return null;
+        const stored = await storage.getObject(attachment.storageKey, { maxBytes: attachment.byteSize, signal: bounded });
+        return stored.body.byteLength === attachment.byteSize && (!attachment.checksum || hash(stored.body) === attachment.checksum)
+          ? stored.body : null;
+      }, signal));
     },
     async execute(call: ModelToolCall, context: ImageToolContext, signal?: AbortSignal, execution?: ImageExecutionOptions): Promise<ToolExecutionResult> {
       let stage: EventFields["image_execution"]["stage"] = "input";
@@ -245,7 +290,7 @@ export function createPrismaImageGenerationService(prisma: PrismaClient, storage
           parameters = normalizeImageGenerationParameters({ ...model.defaultParams, ...plan.parameters, ...overrides }, model.image, model.upstreamModelId);
         } catch { throw new ImageInputError("image_parameters_invalid"); }
         stage = "run";
-        const existing = await service.restore(call, context);
+        const existing = await service.restore(call, context, execution?.view, signal);
         if (existing) return existing;
         const run = await prisma.modelRun.findFirst({ where: { id: runId, userId, chatId: request.chatId }, select: { status: true } });
         // A background sub-agent's own run answers nothing: its image joins the answer of the main-agent run behind its
@@ -393,13 +438,13 @@ export function createPrismaImageGenerationService(prisma: PrismaClient, storage
               metadata: { image, providerModelId: plan.authority.providerModelId, modelId: model.upstreamModelId, parameters } as Prisma.InputJsonValue
             } });
             await tx.attachmentDeletionJob.delete({ where: { storageKey } });
-            await execution?.onResult?.(tx, result(call, image));
+            await execution?.onResult?.(tx, result(call, image, false));
           });
         } catch (error) {
           await prisma.attachmentDeletionJob.updateMany({ where: { storageKey, claimToken: token }, data: { claimToken: null, claimedAt: null } }).catch(() => undefined);
           throw error;
         }
-        return result(call, image);
+        return result(call, image, await viewImage(execution?.view, call, image, async () => generated.bytes, signal));
       } catch (error) {
         const code = observedFailureCode(error);
         // A refused input the model can correct, or a stop, warns; anything else is an image generation failure.
