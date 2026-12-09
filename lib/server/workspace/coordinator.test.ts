@@ -43,6 +43,7 @@ import { snapshotToolExecutionResult } from "../runs/toolExecutionPersistence";
 import { toolLoopPersistenceLimits } from "../runs/toolLoopPersistence";
 import { anthropicMessagesToolBridge, openAIResponsesToolBridge } from "../tools/bridges";
 import { createNativeRunExecutionResponse } from "../engine/execution";
+import { reconcileNativeRuns } from "../engine/recovery";
 import type { RunRepository } from "../runs/runRepositoryContract";
 import {
   memoryNativeEngine, nativePrepared, nativeRunRepository, nativeSseEvents, scriptedNativeAdapter
@@ -1728,9 +1729,14 @@ describe("Workspace coordinator export settlement", () => {
     vi.spyOn(value.repository, "claimExport").mockRejectedValueOnce(unreachable);
     let failure: unknown;
     const records = await exportRecords(async () => {
-      failure = await value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace })
-        .catch((error: unknown) => error);
+      const handoff = await value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace });
+      // A claim that never ran leaves the obligation to export recovery, and the run's own operation is retired as at any end.
+      expect(handoff.status).toBe("export_retrying");
+      if (handoff.status === "export_retrying") failure = handoff.failure;
     });
+    expect(value.runtime.retireSessionOperation).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      operation: { generation: 1, owner: `run:${value.runId}` } }));
+    expect(await value.repository.binding({ runId: value.runId, userId: "user_1" })).toMatchObject({ operationOwner: null });
     expect(failure).toBeInstanceOf(WorkspaceRuntimeError);
     expect(failure).toMatchObject({ code: "workspace_runtime_unavailable" });
     expect((failure as Error).cause).toBeUndefined();
@@ -1883,10 +1889,54 @@ describe("Workspace coordinator export settlement", () => {
     if (failure === "retirement") vi.mocked(value.runtime.retireSessionOperation!).mockRejectedValue(new Error("synthetic_retire_failure"));
     if (failure === "settlement") vi.spyOn(value.repository, "settleSession").mockResolvedValue(false);
     const transfer = vi.spyOn(value.storage, "putObjectStream");
-    await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace })).rejects.toBeInstanceOf(WorkspaceRuntimeError);
+    const handoff = value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace });
+    // A capture or hand-off record export recovery repeats leaves the answer complete; an unproven cleanup does not.
+    if (failure === "capture" || failure === "handoff") {
+      await expect(handoff).resolves.toEqual({ failure: expect.objectContaining({ code: "workspace_output_export_failed" }), status: "export_retrying" });
+    } else await expect(handoff).rejects.toBeInstanceOf(WorkspaceRuntimeError);
     expect(transfer).not.toHaveBeenCalled();
     expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([]);
   });
+
+  it("leaves an export that failed in a way recovery repeats to export recovery, which then delivers the files", async () => {
+    const value = fixture();
+    value.setRuntimeSandboxId("runtime_1");
+    vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError("workspace_runtime_unavailable"));
+    const failed = vi.spyOn(value.repository, "markExportFailed");
+    const records = await exportRecords(() => expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
+      .resolves.toEqual({ failure: expect.objectContaining({ code: "workspace_runtime_unavailable" }), status: "export_retrying" }));
+    expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "workspace_output_export_failed" }));
+    // The failure keeps its error-level record, so health still counts it.
+    expect(records).toEqual([expect.objectContaining({ level: "error", work_stage: "collect", outcome: "failed",
+      code: "workspace_runtime_unavailable", action: "fail", run_id: value.runId })]);
+    // The export retired the run's authority; nothing else settles it again.
+    expect(await value.repository.binding({ runId: value.runId, userId: "user_1" })).toMatchObject({ operationOwner: null });
+    expect(value.runtime.retireSessionOperation).toHaveBeenCalledOnce();
+    vi.spyOn(value.repository, "exportRecoveryCandidates").mockResolvedValueOnce([{ runId: value.runId, updatedAt: new Date(0), userId: "user_1" }]);
+    vi.mocked(value.runtime.collectOutputs).mockResolvedValueOnce([outputStream("report", "report.txt")]);
+    await expect(createWorkspaceCoordinator(value).recoverExports({ limit: 10 })).resolves.toEqual({ attempted: 1, completed: 1 });
+    expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([
+      expect.objectContaining({ relativePath: "report.txt" })]);
+  });
+
+  it("fails the hand-off when a failed claim leaves the run's processes without a proven stop", async () => {
+    const value = fixture();
+    value.setRuntimeSandboxId("runtime_1");
+    value.unregisteredCommands.count = 1;
+    vi.spyOn(value.repository, "claimExport").mockRejectedValueOnce(new Error("synthetic_database_outage"));
+    vi.mocked(value.runtime.stopSession).mockRejectedValue(new Error("synthetic_stop_failure"));
+    await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
+      .rejects.toMatchObject({ code: "workspace_runtime_unavailable" });
+  });
+
+  it.each(["workspace_output_limit_exceeded", "workspace_runtime_incompatible", "workspace_execution_cleanup_failed"] as const)(
+    "still fails the hand-off on %s", async (code) => {
+      const value = fixture();
+      value.setRuntimeSandboxId("runtime_1");
+      vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError(code));
+      await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
+        .rejects.toMatchObject({ code });
+    });
 
   it.each(["missing", "replaced", "renamed", "extra"] as const)("retains the original output obligation when a later attempt is %s", async (change) => {
     const value = fixture();
@@ -2271,7 +2321,11 @@ describe("Workspace coordinator export database retries", () => {
     const seal = vi.spyOn(value.repository, "sealOutputCapture").mockRejectedValue(unique);
     const failed = vi.spyOn(value.repository, "markExportFailed");
     let caught: unknown;
-    const records = await exportRecords(async () => { caught = await handoff(value).catch((error: unknown) => error); });
+    const records = await exportRecords(async () => {
+      // Export recovery repeats the step, so the answer completes and the failure rides on the hand-off's result.
+      const result = await handoff(value);
+      if (result.status === "export_retrying") caught = result.failure;
+    });
     expect(seal).toHaveBeenCalledOnce();
     expect(failed).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: "workspace_output_export_failed" }));
     expect(caught).toBeInstanceOf(WorkspaceRuntimeError);
@@ -2335,8 +2389,9 @@ describe("Workspace coordinator export database retries", () => {
     const records = await exportRecords(async () => {
       const started = Date.now();
       let settled = false;
-      const pending = handoff(value, coordinator).catch((error: unknown) => error)
-        .then((error) => { caught = error; settled = true; });
+      // Export recovery repeats a failed step, so the failure rides on the hand-off's result and the answer completes.
+      const pending = handoff(value, coordinator).then((result) => result.status === "export_retrying" ? result.failure : result,
+        (error: unknown) => error).then((failure) => { caught = failure; settled = true; });
       try {
         // The clock jumps to each due timer in turn; with none due, let other pending work run.
         while (!settled) {
@@ -2362,6 +2417,7 @@ describe("Workspace coordinator export database retries", () => {
     const degraded = records.filter((record) => record.outcome === "degraded" && record.work_stage === "seal").length;
     expect(degraded).toBeGreaterThanOrEqual(starts.length - 1);
     expect(degraded).toBeLessThanOrEqual(starts.length);
+    expect(caught).toBeInstanceOf(WorkspaceRuntimeError);
     expect(databaseFailureKind(caught)).toBe("lock_timeout");
     expect(await value.repository.outputHandoffReady({ runId: value.runId, sessionId: value.workspace.sessionId })).toBe(false);
   });
@@ -3221,6 +3277,96 @@ describe("Workspace coordinator under a native engine run", () => {
       arguments: { command: "ls" }, originalName: "sandbox_shell" }));
     expect(value.registryRows).toHaveLength(1);
   });
+
+  /** One shell command and a published answer, under `coordinator`; the run's events, records and stores. */
+  async function answeredRun(value: ReturnType<typeof fixture>, options: Readonly<{ publish?: boolean }> = {}) {
+    const { adapter } = scriptedNativeAdapter([{ calls: [{ arguments: { command: "python3 chart.py" }, id: "call-1", name: value.shellToolName }] },
+      { text: "The chart is saved." }]);
+    const native = memoryNativeEngine();
+    if (options.publish === false) native.runs.publishAnswer.mockResolvedValueOnce(false);
+    const repository = nativeRunRepository();
+    const writer = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    try {
+      const events = await nativeSseEvents(createNativeRunExecutionResponse({ adapter,
+        created: { assistantMessageId: "assistant_1", runId: value.runId, userMessageId: "message_1" }, engine: native.engine,
+        prepared: nativePrepared({ chatId: "chat_1", workspace: value.workspace }),
+        repository: repository as unknown as RunRepository, services: {}, userId: "user_1", workspace: value.coordinator }));
+      const records = writer.mock.calls.map(([line]) => JSON.parse(String(line)) as Record<string, unknown>);
+      return { events, native, records, repository };
+    } finally { writer.mockRestore(); }
+  }
+
+  it("completes an answer whose final file export failed in a way recovery repeats, and the files follow (production audit 2026-12-09)", async () => {
+    const value = fixture();
+    vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError("workspace_runtime_unavailable"));
+    const run = await answeredRun(value);
+    expect(run.native.published()).toBe("The chart is saved.");
+    expect(run.events.filter((event) => event.type === "error")).toEqual([]);
+    expect(run.events.at(-1)).toEqual({ data: { runId: value.runId, status: "complete" }, type: "done" });
+    expect(run.native.runs.complete).toHaveBeenCalledOnce();
+    expect(run.repository.failRun).not.toHaveBeenCalled();
+    expect(JSON.stringify(run.events)).not.toContain("The Workspace could not complete this turn.");
+    // Health keeps seeing the failure: an error-level record of the completion stage with its code.
+    expect(run.records).toContainEqual(expect.objectContaining({ event: "run_execution", level: "error", stage: "completion",
+      outcome: "failed", code: "workspace_runtime_unavailable", run_id: value.runId }));
+    expect(run.records).toContainEqual(expect.objectContaining({ event: "run_execution", stage: "completion", outcome: "completed" }));
+    vi.spyOn(value.repository, "exportRecoveryCandidates").mockResolvedValueOnce([{ runId: value.runId, updatedAt: new Date(0), userId: "user_1" }]);
+    vi.mocked(value.runtime.collectOutputs).mockResolvedValueOnce([outputStream("chart", "chart.png")]);
+    await expect(value.coordinator.recoverExports({ limit: 10 })).resolves.toEqual({ attempted: 1, completed: 1 });
+    expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([
+      expect.objectContaining({ relativePath: "chart.png" })]);
+  });
+
+  it.each([
+    ["workspace_output_limit_exceeded", "Your answer is saved, but the generated files exceed the download limit."],
+    ["workspace_execution_cleanup_failed", "Your answer is saved, but Workspace cleanup could not be confirmed"],
+    ["workspace_runtime_incompatible", "The Workspace could not complete this turn."]
+  ] as const)("fails an answer whose hand-off failed with %s, as before", async (code, message) => {
+    const value = fixture();
+    vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError(code));
+    const run = await answeredRun(value);
+    expect(run.native.runs.complete).not.toHaveBeenCalled();
+    expect(run.repository.failRun).toHaveBeenCalledOnce();
+    expect(run.repository.failRun).toHaveBeenCalledWith(value.runId, "assistant_1", expect.objectContaining({ code,
+      message: expect.stringContaining(message) }), { recoveryTerminal: true });
+    expect(run.events.at(-1)).toMatchObject({ data: { code }, type: "error" });
+  });
+
+  it("fails as before when the answer is not published, without a hand-off", async () => {
+    const value = fixture();
+    const handoff = vi.spyOn(value.coordinator, "handoff");
+    const run = await answeredRun(value, { publish: false });
+    expect(handoff).not.toHaveBeenCalled();
+    expect(run.native.runs.complete).not.toHaveBeenCalled();
+    expect(run.repository.failRun).toHaveBeenCalledExactlyOnceWith(value.runId, "assistant_1",
+      expect.objectContaining({ code: "run_answer_not_published" }), { recoveryTerminal: true });
+  });
+
+  it.each(["before the hand-off", "after a failed hand-off"] as const)(
+    "reaches the same complete answer and retried files when the process restarts %s", async (moment) => {
+      const value = fixture();
+      value.setRuntimeSandboxId("runtime_1");
+      if (moment === "after a failed hand-off") {
+        vi.mocked(value.runtime.collectOutputs).mockRejectedValueOnce(new WorkspaceRuntimeError("workspace_runtime_unavailable"));
+        await expect(value.coordinator.handoff({ runId: value.runId, userId: "user_1", workspace: value.workspace }))
+          .resolves.toMatchObject({ status: "export_retrying" });
+      }
+      // The restarted process: its recovery finds the run whose answer was published and no execution owns.
+      const restarted = createWorkspaceCoordinator(value);
+      const complete = vi.fn(async () => true);
+      const failRun = vi.fn(async () => true);
+      await expect(reconcileNativeRuns({ bootedAt: new Date(), liveRunIds: () => [], repository: { failRun }, runs: { complete },
+        workspace: restarted,
+        findOrphans: async () => [{ answerCompletedAt: new Date(0), assistantMessageId: "assistant_1", chatId: "chat_1", id: value.runId,
+          normalizedRequest: { workspace: value.workspace }, userId: "user_1" }] })).resolves.toBe(1);
+      expect(complete).toHaveBeenCalledOnce();
+      expect(failRun).not.toHaveBeenCalled();
+      vi.spyOn(value.repository, "exportRecoveryCandidates").mockResolvedValueOnce([{ runId: value.runId, updatedAt: new Date(0), userId: "user_1" }]);
+      vi.mocked(value.runtime.collectOutputs).mockResolvedValueOnce([outputStream("chart", "chart.png")]);
+      await expect(restarted.recoverExports({ limit: 10 })).resolves.toEqual({ attempted: 1, completed: 1 });
+      expect(await value.repository.generatedFiles({ runId: value.runId, userId: "user_1" })).toEqual([
+        expect.objectContaining({ relativePath: "chart.png" })]);
+    });
 });
 
 describe("a run's proxies reach its VM with the secrets", () => {

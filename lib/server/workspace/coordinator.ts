@@ -1407,14 +1407,18 @@ export type WorkspaceCoordinator = Readonly<{
     userId: string;
     workspace: NormalizedRunWorkspace;
   }>): Promise<ToolExecutionResult>;
-  /** Quiesce, pin private bytes and release session ownership before answer completion. */
+  /**
+   * Quiesce, pin private bytes and release session ownership before answer completion. An export that failed in a way
+   * export recovery repeats, with the run's authority retired, is `export_retrying`: the answer still completes (an
+   * export failure keeps the answer) and `recoverExports` delivers its files; any other failure throws.
+   */
   handoff(input: Readonly<{
     onActivity?: WorkspaceActivityListener;
     runId: string;
     signal?: AbortSignal;
     userId: string;
     workspace: NormalizedRunWorkspace;
-  }>): Promise<Readonly<{ status: "busy" | "ready" }>>;
+  }>): Promise<Readonly<{ status: "busy" | "ready" }> | Readonly<{ failure: WorkspaceRuntimeError; status: "export_retrying" }>>;
   /**
    * Leased, idempotent output export. Never throws for export trouble: the
    * answer stays complete and the binding records the export state instead.
@@ -1477,6 +1481,16 @@ const exportFailureCauses = new WeakMap<object, unknown>();
 function failedExport(result: Extract<WorkspaceExportResult, { status: "failed" }>, cause: unknown): WorkspaceExportResult {
   exportFailureCauses.set(result, cause);
   return result;
+}
+
+/**
+ * A hand-off export failure export recovery repeats, which keeps the answer complete (`agent_docs/RUN_CONTRACTS.md`,
+ * production 2026-12-09): the export calls it retryable, and its obligation stays on the binding for `recoverExports`
+ * (pending, failed with a retryable code, or exporting under a lease that runs out). An unconfirmed cleanup keeps its
+ * failure and wording.
+ */
+function exportRecoveryRepeats(result: Extract<WorkspaceExportResult, { status: "failed" }>): boolean {
+  return result.retryable && result.code !== "workspace_execution_cleanup_failed";
 }
 
 function runtimeCode(error: unknown): WorkspaceRuntimeError["code"] {
@@ -2877,7 +2891,19 @@ export function createWorkspaceCoordinator(input: Readonly<{
       const result = await this.finalize({ ...request, handoff: true });
       request.signal?.throwIfAborted();
       if (result.status === "busy") return result;
-      if (result.status === "failed") throw new WorkspaceRuntimeError(result.code, { factsOf: exportFailureCauses.get(result) });
+      if (result.status === "failed") {
+        const failure = new WorkspaceRuntimeError(result.code, { factsOf: exportFailureCauses.get(result) });
+        if (!exportRecoveryRepeats(result)) throw failure;
+        // The answer completes only once the run's authority is retired: a successful turn leaves no background
+        // processes. A claim that failed before the export took the run's operation left it with the run, which
+        // settles as any ending run; once the export took it, its own settlement retired it or left it to its lease.
+        const current = await input.repository.binding(request).catch(() => null);
+        if (!current) throw failure;
+        if (runHoldsOperation(current, request.runId)) {
+          if (!(await this.settle({ ...request, outcome: "completed" }).catch(() => null))?.quiesced) throw failure;
+        } else if (current.operationOwner?.startsWith(`export:${request.runId}:`)) throw failure;
+        return { failure, status: "export_retrying" };
+      }
       if ((result.status !== "pending" && result.status !== "complete") ||
         !(await input.repository.outputHandoffReady(obligation))) {
         throw new WorkspaceRuntimeError("workspace_execution_cleanup_failed");
