@@ -524,7 +524,7 @@ describe("a Workspace session shared by attached runs", () => {
 
   it("fails the hand-off as an unconfirmed cleanup when a failed claim's settlement leaves the run attached (review 2026-12-09)", async () => {
     const f = sharedFixture();
-    f.repository.claimExport = vi.fn(async () => { throw new Error("synthetic_database_outage"); });
+    vi.spyOn(f.repository, "claimExport").mockRejectedValueOnce(new Error("synthetic_database_outage"));
     // The run's processes stop with proof, but its detach does not commit: it stays attached beside the sub-agent.
     vi.mocked(f.repository.detachRun!).mockResolvedValueOnce(false);
     await expect(f.coordinator.handoff({ runId: MAIN, userId: "user_1", workspace: workspaceOf(MAIN) }))

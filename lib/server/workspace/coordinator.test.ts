@@ -3392,7 +3392,7 @@ describe("a restarted process ends a run whose answer was published as its hand-
     // A returned shell command left a cleanup obligation only a VM stop proves.
     value.unregisteredCommands.count = 1;
     // The process ended after its export took the run's operation and before it stopped any process.
-    await value.repository.claimExport({ generation: 1, handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
+    await value.repository.claimExport({ handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
       runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
     const { complete, failRun } = await recoverPublished(value);
     const hold = { generation: 2, owner: `export:${value.runId}:lease_token_1` };
@@ -3408,7 +3408,7 @@ describe("a restarted process ends a run whose answer was published as its hand-
     const value = fixture();
     value.setRuntimeSandboxId("runtime_1");
     value.unregisteredCommands.count = 1;
-    await value.repository.claimExport({ generation: 1, handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
+    await value.repository.claimExport({ handoff: true, leaseMs: 60_000, operation: { generation: 1, owner: `run:${value.runId}` },
       runId: value.runId, runtimeSandboxId: "runtime_1", sessionId: value.workspace.sessionId });
     vi.mocked(value.runtime.stopSession).mockRejectedValue(new Error("synthetic_stop_failure"));
     const { complete, failRun } = await recoverPublished(value);
