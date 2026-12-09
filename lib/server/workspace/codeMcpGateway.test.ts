@@ -363,6 +363,16 @@ describe("Workspace MCP automatic guard", () => {
     expect(approvals.consume).not.toHaveBeenCalled();
     expect(approvals.request).not.toHaveBeenCalled();
   });
+  it("uses up the Allow once a continuation names even when Always allow already covers its call (review 2026-12-09)", async () => {
+    const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: ["server-gitlab"], approvedBy: "allow-once" } }));
+    const approvals = { consume: vi.fn(async () => true), request: vi.fn(async () => "approval") };
+    const deps = dependencies(memory.store, plan, { approvals });
+    await handleWorkspaceCodeMcpRequest(call(commits, { project: "a" }), tokenHash, deps);
+    expect(approvals.consume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ runId: "run-1" }),
+      expect.objectContaining({ definitionHash, serverId: "server-gitlab" }), "allow-once");
+    expect(deps.callRuntimeTool).toHaveBeenCalledTimes(1);
+    expect(approvals.request).not.toHaveBeenCalled();
+  });
   it("refuses a configured guard without an executor and honors only an exact named approval", async () => {
     const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: [],
       guard: { ...guardPlan, approvedBy: "explicit-approval" } } }));

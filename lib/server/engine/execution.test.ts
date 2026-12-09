@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { captureRunObservation } from "@/tests/support/runObservation";
 import type { ModelRunSseEvent } from "../../domain/modelRunEvents";
 import type { McpRunPlanSnapshot } from "../mcp/runPlan";
-import { mcpApprovalAdmission } from "../mcp/writeApproval";
+import { mcpApprovalAdmission, mcpApprovalArgumentsDigest } from "../mcp/writeApproval";
 import { ProviderEmptyAnswerError } from "../providers/emptyAnswer";
 import { markProviderStreamDrop } from "../providers/streamDrop";
 import { providerResponseFailure } from "../providers/responseFailure";
@@ -680,6 +680,37 @@ describe("native run execution", () => {
     expect(memory.engine.toolCalls.begin).toHaveBeenCalledWith(expect.objectContaining({
       approval: expect.objectContaining({ serverId: "jira", toolName: "mcp_jira_create_issue" }) }));
     expect(result.some((event) => event.type === "artifact" && event.data.artifactType === "mcp_approval")).toBe(true);
+  });
+
+  it("asks before the model repeats a write guest code left with an unknown outcome, even under Always allow (review 2026-12-09)", async () => {
+    const { adapter } = scriptedAdapter([
+      { calls: [{ arguments: { summary: "x" }, id: "call-1", name: "mcp_jira_create_issue" }], text: "" }
+    ]);
+    const memory = memoryEngine();
+    const codeUnknownEffects = vi.fn(async () => [{ after: new Date("2026-12-09T10:00:00Z"),
+      argumentsDigest: mcpApprovalArgumentsDigest({ summary: "x" }), toolName: "mcp_jira_create_issue" }]);
+    memory.engine.toolCalls.codeUnknownEffects = codeUnknownEffects;
+    const callTool = vi.fn();
+    const result = await events(createNativeRunExecutionResponse({ adapter, created, engine: memory.engine,
+      mcpRuntime: () => ({ callTool, ensureAcceptedGeneration: async () => true }) as never,
+      prepared: prepared({ mcp: snapshot, mcpApproval: mcpApprovalAdmission(["jira"]) }),
+      repository: repository() as unknown as RunRepository, services: {}, userId: "user" }));
+    expect(codeUnknownEffects).toHaveBeenCalledWith({ chatId: expect.any(String), runId: "run-1", userId: "user" });
+    expect(callTool).not.toHaveBeenCalled();
+    expect(memory.engine.toolCalls.begin).toHaveBeenCalledWith(expect.objectContaining({
+      approval: expect.objectContaining({ serverId: "jira", toolName: "mcp_jira_create_issue" }),
+      approvalAfter: new Date("2026-12-09T10:00:00Z") }));
+    expect(result.some((event) => event.type === "artifact" && event.data.artifactType === "mcp_approval")).toBe(true);
+  });
+
+  it("reads no guest code effects for a run without the interactive marker", async () => {
+    const { adapter } = scriptedAdapter([{ text: "Done." }]);
+    const memory = memoryEngine();
+    const codeUnknownEffects = vi.fn(async () => []);
+    memory.engine.toolCalls.codeUnknownEffects = codeUnknownEffects;
+    await events(createNativeRunExecutionResponse({ adapter, created, engine: memory.engine, prepared: prepared({ mcp: snapshot }),
+      repository: repository() as unknown as RunRepository, services: {}, userId: "user" }));
+    expect(codeUnknownEffects).not.toHaveBeenCalled();
   });
 
   it("sends an earlier past-chat result stored with the generic note as the note that asks for no repeat", async () => {

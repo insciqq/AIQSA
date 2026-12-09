@@ -606,6 +606,14 @@ function nativeRunResponse(input: NativeRunExecutionInput): Response {
           // Every earlier thread effect precedes the user's current message, which is them speaking since.
           if (threadEffects.length > 0 && conversation.currentInputId && !serverInput) unknownEffects.userSpoke();
         }
+        // Guest code's MCP calls of this branch whose outcome is unknown fence the model's call of the same tool and arguments
+        // too, in a fence of their own, so a repeat asks even under Always allow (review 2026-12-09). Interactive runs only.
+        const codeEffects = normalizedRequest.mcpApproval
+          ? await engine.toolCalls.codeUnknownEffects?.({ chatId: scope.chatId, runId, userId: input.userId }) ?? [] : [];
+        for (const effect of codeEffects) {
+          agentFences.agent("workspace-code").record({ argumentsDigest: effect.argumentsDigest, name: effect.toolName }, "unknown", effect.after);
+        }
+        if (codeEffects.length > 0 && conversation.currentInputId && !serverInput) unknownEffects.userSpoke();
 
         let base = input.prepared.providerRequest;
         if (conversation.currentInputId && input.services.images) {

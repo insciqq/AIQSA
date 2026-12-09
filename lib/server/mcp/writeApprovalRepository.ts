@@ -342,6 +342,21 @@ export async function consumeNamedMcpApproval(tx: ApprovalClient, scope: McpAppr
   return consumed.count === 1;
 }
 
+/**
+ * The Allow once a continuation names, used up by the call it names when no approval gates that call any more (its
+ * server has standing consent): left unconsumed, it would authorize the same call again within its window once the
+ * consent is revoked (review 2026-12-09). The definition is not checked: consuming only takes authority away.
+ */
+export async function consumeNamedMcpApprovalOnce(tx: ApprovalClient, scope: McpApprovalScope, approvalId: string,
+  key: Pick<McpApprovalCallKey, "argumentsDigest" | "toolName">, now: Date): Promise<boolean> {
+  const consumed = await tx.mcpToolApproval.updateMany({
+    data: { consumedAt: now, consumedByRunId: scope.runId },
+    where: { argumentsDigest: key.argumentsDigest, chatId: scope.chatId, consumedAt: null, decision: "allow_once", id: approvalId,
+      modelRunId: { not: scope.runId }, toolName: key.toolName, userId: scope.userId }
+  });
+  return consumed.count === 1;
+}
+
 /** A named decision applies only to its exact call; other approved cards remain usable. */
 export async function consumeMcpCallApproval(client: ApprovalClient, scope: McpApprovalScope,
   key: McpApprovalCallKey, approvedBy?: string, after?: Date): Promise<boolean> {

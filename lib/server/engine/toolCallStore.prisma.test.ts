@@ -115,6 +115,29 @@ describe("native tool call records", () => {
     await expect(begin({ approval, approvedBy: other.id, ordinal: 3 })).resolves.toMatchObject({ kind: "gated" });
   });
 
+  it("uses up the Allow once a call under standing consent names, so a revoked consent leaves nothing to reuse", async () => {
+    const { approval, begin, chatId, run, runId, serverId, userId } = await fixture();
+    const earlier = await run("cancelled");
+    const allowOnce = async (argumentsDigest: string) => {
+      const refusedCall = await prisma.modelRunToolCall.create({ data: { arguments: { id: "r-1" }, completedAt: new Date(),
+        modelRunId: earlier.id, ordinal: 0, providerCallId: `call-${randomUUID()}`, roundIndex: 1, state: "error", toolName: approval.toolName } });
+      return prisma.mcpToolApproval.create({ data: { argumentsDigest, chatId, decidedAt: new Date(), decision: "allow_once",
+        definitionHash: approval.definitionHash, expiresAt: new Date(Date.now() + 60_000), modelRunId: earlier.id, serverId,
+        serverName: approval.serverName, source: "model", toolCallId: refusedCall.id, toolName: approval.toolName,
+        toolTitle: approval.toolTitle, userId } });
+    };
+    const once = await allowOnce(approval.argumentsDigest);
+    // The server is always allowed: no approval gates the call, and the Allow once it names is used up all the same.
+    await expect(begin({ approvedBy: once.id })).resolves.toMatchObject({ kind: "running" });
+    await expect(prisma.mcpToolApproval.findUniqueOrThrow({ where: { id: once.id } })).resolves.toMatchObject({ consumedByRunId: runId });
+    // Once the consent is revoked the same call asks again.
+    await expect(begin({ approval, ordinal: 1 })).resolves.toMatchObject({ kind: "gated" });
+    // An Allow once of other arguments is not the call's and stays.
+    const other = await allowOnce("e".repeat(64));
+    await expect(begin({ approvedBy: other.id, ordinal: 2 })).resolves.toMatchObject({ kind: "running" });
+    await expect(prisma.mcpToolApproval.findUniqueOrThrow({ where: { id: other.id } })).resolves.toMatchObject({ consumedAt: null });
+  });
+
   it("records nothing once the run stopped, or for a run of the old core", async () => {
     await expect((await fixture("cancelled")).begin()).resolves.toEqual({ kind: "inactive" });
     await expect((await fixture("streaming", "v1")).begin()).resolves.toEqual({ kind: "inactive" });
