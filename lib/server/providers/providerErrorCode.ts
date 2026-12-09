@@ -132,10 +132,20 @@ export function inheritProviderErrorCode<T>(error: T, source: unknown): T {
  * one-element array), parsed in memory and never retained.
  */
 export function providerErrorCodeOfBody(text: string): string | null {
+  const detail = providerErrorDetailOfBody(text);
+  return detail === null ? null : providerErrorCodeOf(detail);
+}
+
+/**
+ * The error record of a provider JSON error body, as `providerErrorCodeOfBody` finds it, for `markProviderErrorDetail`, so
+ * an HTTP error path marks the rejected parameter beside the identity. Parsed in memory and never retained; null when the
+ * body holds none.
+ */
+export function providerErrorDetailOfBody(text: string): Readonly<Record<string, unknown>> | null {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return null; }
   const value = Array.isArray(parsed) && parsed.length === 1 ? parsed[0] : parsed;
   const error = ownValue(value, "error");
-  if (error !== null && typeof error === "object" && !Array.isArray(error)) return providerErrorCodeOf(error);
-  return ownValue(value, "type") === "error" ? providerErrorCodeOf(value) : null;
+  if (error !== null && typeof error === "object" && !Array.isArray(error)) return error as Record<string, unknown>;
+  return ownValue(value, "type") === "error" ? value as Record<string, unknown> : null;
 }

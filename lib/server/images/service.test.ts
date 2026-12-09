@@ -912,6 +912,44 @@ describe("an earlier image fitted for the provider like an image of the current 
     expect(later.metadata).toEqual({ image: { width: firstSize.width, height: firstSize.height } });
   });
 
+  /** A complete, valid one-bit grayscale PNG with grid lines, small on disk however many pixels it has. */
+  function gridPng(width: number, height: number): Buffer {
+    const chunk = (type: string, data: Buffer) => {
+      const typed = Buffer.concat([Buffer.from(type, "ascii"), data]);
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(data.length);
+      const crc = Buffer.alloc(4);
+      crc.writeUInt32BE(crc32(typed) >>> 0);
+      return Buffer.concat([length, typed, crc]);
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(width, 0);
+    header.writeUInt32BE(height, 4);
+    header[8] = 1;
+    const stride = Math.ceil(width / 8);
+    const line = Buffer.alloc(stride + 1);
+    const pattern = Buffer.alloc(stride + 1, 0xff);
+    pattern[0] = 0;
+    for (let x = 0; x < width; x += 160) pattern[1 + (x >> 3)]! &= ~(0x80 >> (x % 8));
+    const rows = Buffer.alloc((stride + 1) * height);
+    for (let y = 0; y < height; y += 1) (y % 160 === 0 ? line : pattern).copy(rows, y * (stride + 1));
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
+      chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+  }
+
+  it("refuses a valid 300 MP PNG on its own turn and leaves it out of a later one, never sent unfitted", { timeout: 60_000 }, async () => {
+    // Past the reader's own pixel limit as well as the fit's source limit (`PROVIDER_IMAGE_MAX_SOURCE_PIXELS`).
+    const grid = gridPng(20_000, 15_000);
+    await expect(turnOne("grid", grid, "image/png")).rejects.toMatchObject({ code: "attachment_materialization_limit_exceeded",
+      status: 413, actual: { width: 20_000, height: 15_000 } });
+    const small = await sharp({ create: { width: 4, height: 4, channels: 3, background: "red" } }).png().toBuffer();
+    const result = await harness([row("grid", { byteSize: grid.length, checksum: sha(grid) }),
+      row("small", { byteSize: small.length, checksum: sha(small) })], { grid, small })
+      .service.withConversationPixels(request([], [{ id: "grid", messageId: "m1" }, { id: "small", messageId: "m2" }]), USER);
+    expect(ids(result)).toEqual(["small"]);
+    expect(JSON.stringify(result.attachments)).not.toContain(grid.toString("base64").slice(0, 64));
+  });
+
   it("leaves out an earlier image whose source the fit refuses or fails on, never sending it unfitted, and answers on", async () => {
     // 120 MP: the current message refuses it with a 413 (`PROVIDER_IMAGE_MAX_SOURCE_PIXELS`).
     const huge = headerOnlyPng(12_000, 10_000);
