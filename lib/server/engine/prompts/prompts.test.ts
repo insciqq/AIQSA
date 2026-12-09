@@ -151,7 +151,9 @@ describe("system prompt", () => {
     const offered = prompt([SEARCH_PAST_CHATS_TOOL_NAME, READ_PAST_CHAT_TOOL_NAME]);
     expect(offered).toContain(HARNESS_PAST_CHATS_LINE);
     for (const phrase of ["explicitly or implicitly, to earlier work, a previous result, a template, a style or a decision",
-      "before saying you do not know a past detail", "When an excerpt is not enough, read that chat with `read_past_chat`."]) {
+      "before saying you do not know a past detail", "When an excerpt is not enough, read that chat with `read_past_chat`.",
+      // Production audit 2026-12-09: a follow-up on work already in this chat is no reason to search.
+      "Do not search for a follow-up about work that is already in this conversation."]) {
       expect(HARNESS_PAST_CHATS_LINE).toContain(phrase);
     }
     expect(prompt([])).not.toContain(SEARCH_PAST_CHATS_TOOL_NAME);
