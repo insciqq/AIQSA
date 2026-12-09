@@ -16,7 +16,9 @@ import { ANSWER_STANDS_INSTRUCTION, createNativeRunExecutionResponse, NATIVE_TUR
 import { ANSWER_NOW_INSTRUCTION, MAX_CORRECTION_ROUNDS, TOOLS_CLOSED_INSTRUCTIONS } from "./loop";
 import { MODEL_CALL_RETRY } from "./modelCall";
 import type { NativeRunStore } from "./runStore";
+import { RUN_SCOPED_RESULT_NOTE } from "./toolBatch";
 import type { ToolCallBeginResult, ToolCallRow, ToolCallStore } from "./toolCallStore";
+import { PAST_CHATS_RUN_SCOPED_NOTE } from "./toolRegistry";
 import type { TranscriptItem } from "./transcript";
 import type { TranscriptRepository } from "./transcriptRepository";
 
@@ -678,6 +680,28 @@ describe("native run execution", () => {
     expect(memory.engine.toolCalls.begin).toHaveBeenCalledWith(expect.objectContaining({
       approval: expect.objectContaining({ serverId: "jira", toolName: "mcp_jira_create_issue" }) }));
     expect(result.some((event) => event.type === "artifact" && event.data.artifactType === "mcp_approval")).toBe(true);
+  });
+
+  it("sends an earlier past-chat result stored with the generic note as the note that asks for no repeat", async () => {
+    const origin = { model: "fake-qsa", provider: "connection-1" };
+    const earlier: TranscriptItem[] = [
+      { arguments: "{\"query\":\"report\"}", callId: "call-0", id: "n1", kind: "tool_call", name: "search_past_chats", origin },
+      { callId: "call-0", id: "n2", kind: "tool_result", name: "search_past_chats", outcome: "complete", output: RUN_SCOPED_RESULT_NOTE }
+    ];
+    const { adapter, requests } = scriptedAdapter([{ text: "Done." }]);
+    const memory = memoryEngine();
+    memory.engine.transcripts.nativeRunsForAnswers = vi.fn(async () => new Map([["answer-0", "run-0"]]));
+    memory.engine.transcripts.loadRuns = vi.fn(async () => new Map([["run-0", earlier]]));
+    await events(createNativeRunExecutionResponse({ adapter, created, engine: memory.engine,
+      prepared: prepared({ context: { messages: [
+        { content: { blocks: [{ text: "Like the report last time", type: "text" }] }, id: "user-0", role: "user" },
+        { content: { blocks: [] }, id: "answer-0", role: "assistant" },
+        { content: { blocks: [{ text: "Shorter", type: "text" }] }, id: "current-user-message", role: "user" }
+      ], mode: "branch_path" } }),
+      repository: repository() as unknown as RunRepository, services: {}, userId: "user" }));
+    const sent = JSON.stringify(requests[0]!.history);
+    expect(sent).toContain(PAST_CHATS_RUN_SCOPED_NOTE);
+    expect(sent).not.toContain(RUN_SCOPED_RESULT_NOTE);
   });
 
   it("keeps the text streamed before Stop with the stopped answer", async () => {

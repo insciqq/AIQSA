@@ -61,8 +61,8 @@ import { createRunContext, windowOutputParams, type RunContext } from "./runCont
 import { SUBAGENT_RUN_NO_ANSWER, type NativeRunStore } from "./runStore";
 import { withNativeSystemPrompt } from "./systemPrompt";
 import {
-  APPROVED_CALL_IN_FLIGHT_OUTPUT, runToolBatch, ToolBatchInactiveError, transcriptRecord, type ToolBatchDeps, type ToolBatchState,
-  type ToolsClosedReader
+  APPROVED_CALL_IN_FLIGHT_OUTPUT, runToolBatch, storedTranscriptRecord, ToolBatchInactiveError, transcriptRecord, type ToolBatchDeps,
+  type ToolBatchState, type ToolsClosedReader
 } from "./toolBatch";
 import type { ToolCallStore } from "./toolCallStore";
 import { buildToolRegistry, engineMcpBindings, type ToolRegistryServices } from "./toolRegistry";
@@ -544,7 +544,8 @@ function nativeRunResponse(input: NativeRunExecutionInput): Response {
             conversation = conversationFor("input");
           }
         }
-        const items: TranscriptItem[] = [...conversation.items];
+        // Earlier turns are sent as later turns read them: a past-chat result stored with the generic note asks for no repeat.
+        const items: TranscriptItem[] = conversation.items.map(storedTranscriptRecord);
         const writer = createTranscriptWriter({ append: (from, added) => engine.transcripts.append(scope, from, added),
           firstSequence: await engine.transcripts.nextSequence(scope), runId });
         runRecords = writer;
