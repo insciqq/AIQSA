@@ -19,8 +19,9 @@ import type { NativeRunStore } from "./runStore";
  * files and outputs stay, its open calls keep an unknown outcome, and the run
  * ends interrupted with an answer that offers Continue (an ordinary next
  * turn). A run whose answer was already published ends as its Workspace
- * hand-off would have ended it: it completes once its Workspace is released,
- * or fails as that hand-off failed (`recoverHandoff`). A run
+ * hand-off would have ended it: a hand-off that stored nothing runs first, and
+ * the run completes once its Workspace is released, or fails as that hand-off
+ * failed (`recoverHandoff`). A run
  * counts as cut off when it started before this process did, or when it
  * stopped changing for the stale window (a live run is always in the
  * process's registry, so a long tool call never qualifies). Background
@@ -93,15 +94,23 @@ export async function reconcileNativeRuns(deps: NativeRecoveryDeps, input: Reado
     if (deps.liveRunIds().includes(run.id) || !run.assistantMessageId) continue;
     const workspace = runWorkspace(run.normalizedRequest);
     try {
-      // Guest authority is retired first; the disk and its files stay. A published answer's run is released with proof,
-      // its export's hold included, before any terminal write, and a failure its hand-off stored ends it again with the
-      // same wording (review 2026-12-09). Any other error leaves the run to the next pass.
-      const handoffFailure = run.answerCompletedAt && workspace && deps.workspace
-        ? await deps.workspace.recoverHandoff({ runId: run.id, userId: run.userId, workspace }).then(() => null, (error: unknown) => {
+      // Guest authority is retired first; the disk and its files stay. A published answer's run ends as its hand-off
+      // would have ended it, before any terminal write: a hand-off that stored nothing runs now, and one that did is
+      // released with proof, its export's hold included, a failure it stored ending the run again with the same wording
+      // (review 2026-12-09). Any other error leaves the run to the next pass.
+      const handoff = run.answerCompletedAt && workspace && deps.workspace
+        ? await deps.workspace.recoverHandoff({ runId: run.id, userId: run.userId, workspace }).catch((error: unknown) => {
           if (error instanceof WorkspaceRuntimeError) return error;
           throw error;
         })
         : null;
+      if (handoff && !(handoff instanceof WorkspaceRuntimeError) && handoff.status === "busy") {
+        // A stopped export still holds its lease, or another pass of this process runs the hand-off: a later pass ends it.
+        logEvent("run_recovery", { action: "wait", code: "workspace_busy", outcome: "waiting", run_id: run.id, stage: "recovery",
+          subsystem: "run_recovery" });
+        continue;
+      }
+      const handoffFailure = handoff instanceof WorkspaceRuntimeError ? handoff : null;
       if (!run.answerCompletedAt && workspace && deps.workspace) {
         await deps.workspace.settle({ outcome: "failed", runId: run.id, userId: run.userId, workspace }).catch(() => undefined);
       }
