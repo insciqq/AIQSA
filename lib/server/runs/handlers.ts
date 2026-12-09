@@ -620,17 +620,21 @@ export const REGENERATE_WORKSPACE_RETRY_MS = 1_000;
 /**
  * Admits a Regenerate, trying again for a short while when the chat's Workspace is only held in passing (the previous
  * answer's files still exported, its operation closing), then refusing as before. Each attempt is its own admission
- * transaction, so the wait holds no lock; no attempt starts once the wait is over, the last refusal standing, and the
- * request's end stops it.
+ * transaction, so the wait holds no lock. A retry commits only before the wait ends (`deadlineAtMs`), no attempt starts
+ * after it, and the last refusal stands; the request's end stops it too.
  */
-async function admitWhileWorkspaceInPassing<T>(signal: AbortSignal, admit: () => Promise<T>): Promise<T> {
+async function admitWhileWorkspaceInPassing<T>(signal: AbortSignal, admit: (deadlineAtMs?: number) => Promise<T>): Promise<T> {
   const until = Date.now() + REGENERATE_WORKSPACE_WAIT_MS;
+  let refusal: unknown;
   for (;;) {
     try {
-      return await admit();
+      return await admit(refusal === undefined ? undefined : until);
     } catch (error) {
+      // A retry that ran into the end of the wait committed nothing: the Workspace's last refusal is the answer.
+      if (refusal !== undefined && error instanceof Error && error.name === "RunTransactionDeadlineError") throw refusal;
       const remaining = until - Date.now();
       if (!workspaceHeldInPassing(error) || remaining <= 0 || signal.aborted) throw error;
+      refusal = error;
       await new Promise<void>((resolve) => {
         const done = () => { clearTimeout(timer); signal.removeEventListener("abort", done); resolve(); };
         const timer = setTimeout(done, Math.min(REGENERATE_WORKSPACE_RETRY_MS, remaining));
@@ -1076,7 +1080,8 @@ export function createRegenerateModelRunHandler(deps: RunHandlerDeps) {
     if (researchRefusal) return researchRefusal;
     let created: CreatedRun;
     try {
-      created = await admitWhileWorkspaceInPassing(request.signal, () => deps.repository.createRegenerationRun({
+      created = await admitWhileWorkspaceInPassing(request.signal, (deadlineAtMs) => deps.repository.createRegenerationRun({
+        ...(deadlineAtMs === undefined ? {} : { deadlineAtMs }),
         ...deferredPdfInput(preparedData, admissionKey, source.assistantMessage?.id, {
           ...(deps.connectorTurn ? { connectorTurn: deps.connectorTurn } : {}),
           ...(preparation.provenance.userRequest ? {} : { userRequest: false as const }) }),

@@ -8,8 +8,8 @@ import { ChatPdfPreparationError } from "../uploads/chatPdfCore";
 import { clearChatSearch, markChatSearchDirty } from "../chatSearch/index/dirty";
 import { temporaryChatRetentionDeadline } from "../chats/temporaryRetention";
 import {
-  assertWorkspaceFollowupClaim, followupExpired, followupReleased, prepareWorkspaceFollowupAdmission,
-  storeWorkspaceFollowupAdmission, WorkspaceFollowupError, workspaceHeldInPassing
+  assertWorkspaceFollowupClaim, followupExpired, followupReleased, isWorkspaceFollowupOwnershipConflict,
+  prepareWorkspaceFollowupAdmission, storeWorkspaceFollowupAdmission, WorkspaceFollowupError, workspaceHeldInPassing
 } from "./workspaceFollowupPersistence";
 import { logEvent } from "../observability";
 import {
@@ -26,6 +26,7 @@ import {
 } from "../../contracts/memoryClient";
 import {
   ActiveLeafConflictError,
+  ActiveRunConflictError,
   AttachmentLinkConflictError,
   ProviderAdmissionConflictError,
   RunAdmissionConflictError,
@@ -512,7 +513,7 @@ export async function admitPreparingRunWithClient(
   options: Readonly<{ deadlineAtMs?: number }> = {}
 ): Promise<PreparingRunAdmissionResult> {
   assertPreparingAdmissionInput(input);
-  return mapActiveRunConflict(() =>
+  return mapActiveRunConflict(() => admitWithOwnershipGuard(() =>
     repeatableReadTransaction(prismaClient, async (tx) => {
       // Match account/settings owner -> chat lock order before freezing secrets.
       if (input.workspaceAdmissionPlan) await lockWorkspaceSecretOwner(tx, input.userId);
@@ -976,7 +977,17 @@ export async function admitPreparingRunWithClient(
         userMessageId
       });
     }, options)
-  );
+  ));
+}
+
+/** The follow-up ownership guard's refusal at commit is the chat's active run conflict (`active_run_in_progress`). */
+async function admitWithOwnershipGuard<T>(admit: () => Promise<T>): Promise<T> {
+  try {
+    return await admit();
+  } catch (error) {
+    if (isWorkspaceFollowupOwnershipConflict(error)) throw new ActiveRunConflictError();
+    throw error;
+  }
 }
 
 export type PreparingSettlementInput = Readonly<{
@@ -1100,11 +1111,13 @@ function runAcceptedWorkspaceFields(admission: PreparingRunAdmissionInput) {
     : { workspace_requested: false, workspace_reason: admission.workspaceNotRequestedReason ?? "unknown" as const };
 }
 
+/** `deadlineAtMs`: the admission commits only before it, or fails as `RunTransactionDeadlineError`. */
 export async function createDormantPreparingRun(
   prismaClient: PrismaClient,
-  admission: PreparingRunAdmissionInput
+  admission: PreparingRunAdmissionInput,
+  options: Readonly<{ deadlineAtMs?: number }> = {}
 ): Promise<PreparingRunAdmissionResult & Readonly<{ acceptedAt: Date }>> {
-  const created = await admitPreparingRunWithClient(prismaClient, admission);
+  const created = await admitPreparingRunWithClient(prismaClient, admission, options);
   logEvent("run_accepted", { run_id: created.runId,
     kind: admission.admissionKind === "NORMAL_SEND" ? "send" : "regenerate",
     preparation: created.deferredPdf ? "pdf" : "ready", ...runAcceptedWorkspaceFields(admission) });
