@@ -69,7 +69,10 @@ export function mcpApprovalGated(row: GateRow): boolean {
     part.value.error === MCP_APPROVAL_REQUIRED && part.value.message === MCP_APPROVAL_REQUIRED_MESSAGE;
 }
 
-/** The optional guard precedes dispatch; unknown-outcome retries bypass this and still ask a human. */
+/**
+ * The optional guard precedes dispatch of a call `mcpApprovalRequestForCall` gates, so a server with standing consent
+ * never reaches it; unknown-outcome retries bypass this and still ask a human.
+ */
 export async function guardedMcpApprovalRequestForCall(input: Parameters<typeof mcpApprovalRequestForCall>[0] & Readonly<{
   check?: McpGuardCheck; runId: string; userId: string; signal?: AbortSignal;
 }>): Promise<McpApprovalRequest | undefined> {

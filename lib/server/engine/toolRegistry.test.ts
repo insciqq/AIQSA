@@ -408,9 +408,9 @@ describe("native tool registry", () => {
   });
 });
 
-it("wires the frozen guard into MCP writes even with standing consent, with no effect on reads", async () => {
+it("wires the frozen guard into MCP writes without standing consent, with no effect on reads", async () => {
   const guard = { plan: { version: 1, available: false, code: "mcp_guard_model_unavailable" }, userMessages: ["Create an issue"] } as const;
-  const base = input({ request: request({ mcp: snapshot, mcpApproval: mcpApprovalAdmission(["jira"], guard) }) });
+  const base = input({ request: request({ mcp: snapshot, mcpApproval: mcpApprovalAdmission([], guard) }) });
   const check = vi.fn(async () => ({ decision: "allow" as const, reason: "You requested this change." }));
   const registry = await buildToolRegistry({ ...base, services: { ...base.services, mcpGuard: { check } } });
   const signal = new AbortController().signal;
@@ -421,4 +421,18 @@ it("wires the frozen guard into MCP writes even with standing consent, with no e
   const read = { id: "read", name: "mcp_jira_get_issue", arguments: {} };
   expect(await registry.resolve(read.name)?.guardedApproval?.(read, signal)).toBeUndefined();
   expect(check).toHaveBeenCalledTimes(1);
+});
+
+it("lets standing consent skip both the guard and the card for its server (operator decision 2026-12-09)", async () => {
+  const guard = { plan: { version: 1, available: false, code: "mcp_guard_model_unavailable" }, userMessages: ["Create an issue"] } as const;
+  const base = input({ request: request({ mcp: snapshot, mcpApproval: mcpApprovalAdmission(["jira"], guard) }) });
+  const check = vi.fn(async () => ({ decision: "ask" as const, reason: "Review this." }));
+  const registry = await buildToolRegistry({ ...base, services: { ...base.services, mcpGuard: { check } } });
+  const write = { id: "write", name: "mcp_jira_create_issue", arguments: { summary: "Test" } };
+  const tool = registry.resolve(write.name);
+  expect(tool?.approval?.(write)).toBeUndefined();
+  expect(await tool?.guardedApproval?.(write, new AbortController().signal)).toBeUndefined();
+  expect(check).not.toHaveBeenCalled();
+  // An unknown-outcome retry still asks, whatever the consent.
+  expect(tool?.retryApproval?.(write)).toMatchObject({ serverId: "jira", toolName: write.name });
 });

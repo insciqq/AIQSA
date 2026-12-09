@@ -64,7 +64,7 @@ describe("bounded MCP guard", () => {
       role: "user", scheduledTaskPrompt: false, systemTurnKind: null }, select: { id: true } });
     expect(f.execute).not.toHaveBeenCalled();
   });
-  it("role unset preserves legacy consent; configured unavailable never allows standing consent", async () => {
+  it("role unset preserves legacy consent; configured unavailable still honours standing consent", async () => {
     const f = fixture();
     f.resolve.mockResolvedValue({ version: 1, available: false, code: "mcp_guard_model_absent" } as never);
     expect(await f.service.admit({ chatId: "chat", userId: "user", messages: [] })).toBeUndefined();
@@ -73,8 +73,10 @@ describe("bounded MCP guard", () => {
     expect(guard?.plan).toMatchObject({ available: false, code: "mcp_guard_model_unavailable" });
     const admission = mcpApprovalAdmission(["server"], guard);
     expect(isMcpApprovalAdmission(admission)).toBe(true);
-    expect(mcpCallNeedsApproval({ admission, serverId: "server", annotations: {} })).toBe(true);
-    expect(mcpCallNeedsApproval({ admission, serverId: "server", annotations: { readOnlyHint: true } })).toBe(false);
+    // A standing consent stops the approval and the guard's check (operator decision 2026-12-09).
+    expect(mcpCallNeedsApproval({ admission, serverId: "server", annotations: {} })).toBe(false);
+    expect(mcpCallNeedsApproval({ admission, serverId: "other", annotations: {} })).toBe(true);
+    expect(mcpCallNeedsApproval({ admission, serverId: "other", annotations: { readOnlyHint: true } })).toBe(false);
     expect(await f.service.check({ ...f.input, admission: guard! })).toEqual(mcpGuardAsk());
     expect(f.execute).not.toHaveBeenCalled();
   });

@@ -334,8 +334,8 @@ describe("Workspace code MCP gateway", () => {
 
 describe("Workspace MCP automatic guard", () => {
   const guardPlan = { plan: { version: 1, available: false, code: "mcp_guard_model_unavailable" }, userMessages: ["Create an issue"] } as const;
-  it.each(["allow", "ask"] as const)("guards Always allow before dispatch: %s", async decision => {
-    const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: ["server-gitlab"], guard: guardPlan } }));
+  it.each(["allow", "ask"] as const)("guards a write without standing consent before dispatch: %s", async decision => {
+    const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: [], guard: guardPlan } }));
     const guard = vi.fn(async () => ({ decision, reason: "The request needs review." }));
     const approvals = { consume: vi.fn(async () => false), request: vi.fn(async () => "approval") };
     const deps = dependencies(memory.store, plan, { guard, approvals });
@@ -351,8 +351,20 @@ describe("Workspace MCP automatic guard", () => {
       expect(body.result.structuredContent).toMatchObject({ code: "approval_required", dispatched: false });
     }
   });
+  it("dispatches a write to an Always allowed server with no guard call and no card (operator decision 2026-12-09)", async () => {
+    const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: ["server-gitlab"], guard: guardPlan } }));
+    const guard = vi.fn(async () => ({ decision: "ask" as const, reason: "The request needs review." }));
+    const approvals = { consume: vi.fn(async () => false), request: vi.fn(async () => "approval") };
+    const deps = dependencies(memory.store, plan, { guard, approvals });
+    const body = await rpcBody(await handleWorkspaceCodeMcpRequest(call(commits, { project: "a" }), tokenHash, deps));
+    expect(body.result.structuredContent).toEqual({ commits: ["c-secret-result-1"] });
+    expect(deps.callRuntimeTool).toHaveBeenCalledTimes(1);
+    expect(guard).not.toHaveBeenCalled();
+    expect(approvals.consume).not.toHaveBeenCalled();
+    expect(approvals.request).not.toHaveBeenCalled();
+  });
   it("refuses a configured guard without an executor and honors only an exact named approval", async () => {
-    const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: ["server-gitlab"],
+    const memory = memoryStore(grantOf({ approval: { version: 1, consentedServerIds: [],
       guard: { ...guardPlan, approvedBy: "explicit-approval" } } }));
     const approvals = { consume: vi.fn(async () => true), request: vi.fn(async () => "approval") };
     const deps = dependencies(memory.store, plan, { approvals });
@@ -389,7 +401,8 @@ it.each([false, true])("does not resend an unknown guest write without a fresh h
   await handleWorkspaceCodeMcpRequest(call(commits, { project: "a" }), tokenHash, deps);
   const repeat = await rpcBody(await handleWorkspaceCodeMcpRequest(call(commits, { project: "a" }), tokenHash, deps));
   expect(callRuntimeTool).toHaveBeenCalledTimes(1);
-  expect(guard).toHaveBeenCalledTimes(1);
+  // A standing consent sends the first call unchecked; the repeat still asks.
+  expect(guard).toHaveBeenCalledTimes(standing ? 0 : 1);
   expect(memory.receipts.map(receipt => receipt.state)).toEqual(["unknown", "error"]);
   expect(repeat.result.structuredContent).toMatchObject({ code: "approval_required", dispatched: false });
   expect(approvals.request).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ guard: {

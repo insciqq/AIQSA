@@ -64,7 +64,7 @@ test("interactive writes retain human approval semantics and show automatic verd
         expect(approval.consumedAt).not.toBeNull();
       });
 
-      await test.step("Always allow remains subject to the guard in a later chat", async () => {
+      await test.step("Always allow stops the guard and the card in a later chat (operator decision 2026-12-09)", async () => {
         await send("consent-first", "ask");
         await mcpGuardCard(stand).getByRole("button", { name: "Always allow for this server", exact: true }).click();
         await expect(lastAnswer(page)).toContainText("MCP call finished: done.", { timeout: 120_000 });
@@ -72,15 +72,19 @@ test("interactive writes retain human approval semantics and show automatic verd
         expect(endpoint.dispatches("create_issue", { title: "consent-first" })).toBe(1);
         expect(await prisma.mcpToolConsent.count({ where: { serverId: stand.serverId, userId: stand.userId } })).toBe(1);
         const before = guard!.calls();
-        await send("consent-still-guarded", "ask");
-        await expect(mcpGuardCard(stand)).toContainText(FAKE_MCP_GUARD_REASON);
-        await expect(mcpGuardCard(stand).getByRole("button", { name: "Allow once", exact: true })).toBeEnabled();
-        expect(guard!.calls()).toBe(before + 1);
-        expect(endpoint.dispatches("create_issue", { title: "consent-still-guarded" })).toBe(0);
+        await send("consent-no-card", "allow");
+        await expect(mcpGuardCard(stand)).toHaveCount(0);
+        expect(guard!.calls()).toBe(before);
+        expect(endpoint.dispatches("create_issue", { title: "consent-no-card" })).toBe(1);
+      });
+
+      await test.step("revoking Always allow puts later chats back under the guard", async () => {
+        expect((await page.request.delete(`/api/me/mcp-consents/${encodeURIComponent(stand.serverId)}`)).ok()).toBe(true);
+        expect(await prisma.mcpToolConsent.count({ where: { serverId: stand.serverId, userId: stand.userId } })).toBe(0);
       });
 
       for (const verdict of ["failure", "malformed"] as const) {
-        await test.step(`${verdict} asks with the stable reason, even with standing consent`, async () => {
+        await test.step(`${verdict} asks with the stable reason once Always allow is revoked`, async () => {
           guard!.setVerdict(verdict);
           const before = guard!.calls();
           await send(`guard-${verdict}`, "ask");

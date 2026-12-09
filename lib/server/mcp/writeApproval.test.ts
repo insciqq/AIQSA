@@ -46,6 +46,15 @@ describe("MCP write approval policy", () => {
     expect(mcpCallNeedsApproval({ admission: consented, annotations: undefined, serverId: "server-2" })).toBe(true);
   });
 
+  it("lets a standing consent stop the approval with or without a guard (operator decision 2026-12-09)", () => {
+    const guard = { plan: { available: false, version: 1, code: "mcp_guard_model_unavailable" }, userMessages: [] } as const;
+    const guarded = mcpApprovalAdmission(["server-1"], guard);
+    expect(mcpCallNeedsApproval({ admission: guarded, annotations: { destructiveHint: true }, serverId: "server-1" })).toBe(false);
+    // Without a consent the guard (or, without one, the card) still decides.
+    expect(mcpCallNeedsApproval({ admission: guarded, annotations: undefined, serverId: "server-2" })).toBe(true);
+    expect(mcpCallNeedsApproval({ admission: mcpApprovalAdmission([], guard), annotations: undefined, serverId: "server-1" })).toBe(true);
+  });
+
   it("freezes a sorted, unique consent list and decodes only the exact marker", () => {
     const admission = mcpApprovalAdmission(["b", "a", "b"]);
     expect(admission).toEqual({ consentedServerIds: ["a", "b"], version: 1 });

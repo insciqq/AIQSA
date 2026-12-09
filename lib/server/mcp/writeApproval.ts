@@ -4,9 +4,11 @@ import type { McpGuardAdmission } from "./guard";
 import { hashCanonicalMcpValue } from "./definitions";
 
 /**
- * MCP write approval (operator decision 2026-10-29). Interactive writes use
- * the admitted guard when assigned, including standing consents; only an ask
- * needs the initiator. Without a guard the earlier consent policy is unchanged.
+ * MCP write approval. An interactive write to a server its initiator gave a
+ * standing consent ("Always allow") runs unasked, with or without a guard
+ * (operator decision 2026-12-09, replacing that of 2026-10-29). Other writes
+ * go to the admitted guard when assigned, and only its ask needs the
+ * initiator; without a guard each needs the initiator's approval.
  * Scheduled tasks have standing authority and Hub clients prompt themselves: neither carries the admission marker.
  *
  * The marker is frozen at admission with the initiator's "Always allow"
@@ -49,9 +51,10 @@ export function mcpToolMayChangeData(annotations: McpToolAnnotations | undefined
 }
 
 /**
- * Whether a call needs its run initiator's approval before dispatch: the run
- * was admitted interactive, the tool may change data and either a guard was
- * admitted or the initiator gave its server no standing consent.
+ * Whether a call needs its run initiator's approval (or the guard's check)
+ * before dispatch: the run was admitted interactive, the tool may change data
+ * and the initiator gave its server no standing consent. An unknown-outcome
+ * retry asks regardless (`retryApproval`, `gateMcpGatewayCall`).
  */
 export function mcpCallNeedsApproval(input: Readonly<{
   admission: McpApprovalAdmission | undefined;
@@ -59,7 +62,7 @@ export function mcpCallNeedsApproval(input: Readonly<{
   serverId: string;
 }>): boolean {
   return input.admission !== undefined && mcpToolMayChangeData(input.annotations) &&
-    (input.admission.guard !== undefined || !input.admission.consentedServerIds.includes(input.serverId));
+    !input.admission.consentedServerIds.includes(input.serverId);
 }
 
 /** The frozen marker in the shape admission writes it. */

@@ -12,12 +12,15 @@ const request = mcpApprovalRequest({ arguments: {}, definitionHash: "a".repeat(6
   toolName: "mcp_create", serverId: "server", serverName: "Issues" });
 
 describe("native MCP guard gate", () => {
-  it("checks every write including standing consent but leaves scheduled and read-only calls alone", async () => {
+  it("checks writes without standing consent but leaves consented, scheduled and read-only calls alone", async () => {
     const tool = NATIVE_MCP_SNAPSHOT.tools.find(tool => tool.annotations?.readOnlyHint !== true)!;
     const check = vi.fn(async () => ({ decision: "ask" as const, reason: "You did not request this change." }));
-    const input = { admission: mcpApprovalAdmission([tool.serverId], guard), snapshot: NATIVE_MCP_SNAPSHOT,
+    const input = { admission: mcpApprovalAdmission([], guard), snapshot: NATIVE_MCP_SNAPSHOT,
       call: { name: tool.namespacedName, arguments: { title: "Test" } }, check, ...scope };
     expect(await guardedMcpApprovalRequestForCall(input)).toMatchObject({ guard: { decision: "ask", reason: "You did not request this change." } });
+    expect(check).toHaveBeenCalledTimes(1);
+    // Always allow for the server: no guard call and no request (operator decision 2026-12-09).
+    expect(await guardedMcpApprovalRequestForCall({ ...input, admission: mcpApprovalAdmission([tool.serverId], guard) })).toBeUndefined();
     expect(check).toHaveBeenCalledTimes(1);
     expect(await guardedMcpApprovalRequestForCall({ ...input, admission: undefined })).toBeUndefined();
     const read = NATIVE_MCP_SNAPSHOT.tools.find(tool => tool.annotations?.readOnlyHint === true)!;

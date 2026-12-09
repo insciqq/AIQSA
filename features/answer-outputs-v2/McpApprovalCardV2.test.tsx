@@ -61,7 +61,7 @@ describe("McpApprovalCardsV2", () => {
     render(<McpApprovalCardsV2 cards={[pending]} onContinue={onContinue} runId="run-1" />);
     fireEvent.click(screen.getByRole("button", { name: "Always allow for this server" }));
     await waitFor(() => expect(screen.getByTestId("mcp-approval-card")).toHaveTextContent(
-      "Tools of Records now run without asking. You can revoke this in Settings › MCP servers."));
+      "Tools of Records that may change data now run without asking. You can revoke this in Settings › MCP servers."));
     expect(onContinue).not.toHaveBeenCalled();
   });
 
@@ -143,6 +143,12 @@ describe("MCP guard cards", () => {
     expect(screen.queryByRole("button", { name: "Allow once" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Review arguments/u })).toBeVisible();
+  });
+  it("says a server always allowed after a guard's ask runs without asking, with no automatic checks", () => {
+    render(<McpApprovalCardsV2 cards={[{ ...decided("allowed_server"), guardReason: "Please review." }]} runId="run-1" />);
+    const card = screen.getByTestId("mcp-approval-card");
+    expect(card).toHaveTextContent("Tools of Records that may change data now run without asking.");
+    expect(card).not.toHaveTextContent("Automatic checks");
   });
   it("renders the guard's reason as plain text beside the existing approval controls", () => {
     render(<McpApprovalCardsV2 cards={[{ ...pending, guardReason: "You did not request this message. <script>example</script>" }]} runId="run-1" />);
