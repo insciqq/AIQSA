@@ -337,6 +337,8 @@ function failureCauseFields(input: Readonly<{ cancelled: boolean; failure: unkno
     ...(isProviderEmptyAnswer(input.failure) ? { provider_code: observed.code } : {}),
     ...(observed.httpStatus !== undefined ? { httpStatus: observed.httpStatus } : {}),
     ...(observed.provider_error_code ? { provider_error_code: observed.provider_error_code } : {}),
+    // The parameter the provider rejected, a field path or `other` (`providerErrorParam`), so a rejection names its cause.
+    ...(observed.provider_error_param ? { provider_error_param: observed.provider_error_param } : {}),
     ...(observed.abort_source === "provider_deadline"
       ? { abort_source: "provider_deadline" as const, ...(observed.timeout_ms !== undefined ? { timeout_ms: observed.timeout_ms } : {}) }
       : {})

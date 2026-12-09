@@ -1085,6 +1085,29 @@ describe("native run execution", () => {
     expect(JSON.stringify(failed)).not.toContain("PRIVATE_");
   });
 
+  it("names the parameter a provider rejected in the run's failed execution record, a path or `other`, never its text", async () => {
+    const observation = await captureRunObservation();
+    const rejected = (param?: unknown) => providerResponseFailure("PRIVATE_PROVIDER", { error: { code: "invalid_value",
+      message: "PRIVATE_BODY", ...(param === undefined ? {} : { param }) } });
+    vi.useFakeTimers();
+    try {
+      for (const [index, fail] of [rejected("input[2].content[0].image_url"), rejected("PRIVATE param text"), rejected()].entries()) {
+        const reading = events(createNativeRunExecutionResponse({ adapter: scriptedAdapter([{ fail }]).adapter,
+          created: { ...created, runId: `param-run-${index}` }, engine: memoryEngine().engine, prepared: prepared(),
+          repository: repository() as unknown as RunRepository, services: {}, userId: "user" }));
+        await vi.advanceTimersByTimeAsync(120_000);
+        await reading;
+      }
+    } finally { vi.useRealTimers(); }
+    const failed = observation.records().filter((row) => row.event === "run_execution" && row.outcome === "failed");
+    expect(failed).toMatchObject([
+      { code: "provider_request_rejected", provider_error_code: "invalid_value", provider_error_param: "input[2].content[0].image_url" },
+      { code: "provider_request_rejected", provider_error_param: "other" },
+      { code: "provider_request_rejected", provider_error_code: "invalid_value" }]);
+    expect(failed[2]).not.toHaveProperty("provider_error_param");
+    expect(JSON.stringify(failed)).not.toContain("PRIVATE");
+  });
+
   it("answers after one empty completed round, and names a second one as an empty answer with the provider's code (issue #71)", async () => {
     const observation = await captureRunObservation();
     const empty = () => new ProviderEmptyAnswerError("gemini_interactions_empty_response", { hiddenText: false, stepCount: 1, stepTypes: "thought" });

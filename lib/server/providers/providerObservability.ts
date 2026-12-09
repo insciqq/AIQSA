@@ -8,7 +8,7 @@ import { isProviderSearchExecutionError } from "./types";
 import type { ProviderStreamSafetyIdentity } from "./streamSafetyObservability";
 import { ProviderStreamSafetyError } from "./streamSafety";
 import { providerStreamDrop, type ProviderStreamDrop } from "./streamDrop";
-import { providerErrorCode, providerErrorCodeOf } from "./providerErrorCode";
+import { providerErrorCode, providerErrorCodeOf, providerErrorParam, providerErrorParamOf } from "./providerErrorCode";
 import { providerStreamProgress } from "./streamProgress";
 
 import observedFailureCodes from "../observability/failureCodes.json";
@@ -328,6 +328,8 @@ type ObservedFailure = Readonly<{
   stream_drop?: ProviderStreamDrop;
   /** The provider's own reviewed error identity a decoder marked (`providerErrorCode.ts`). */
   provider_error_code?: string;
+  /** The parameter the provider named as rejected, a field path or `other` (`providerErrorParam`). */
+  provider_error_param?: string;
 }>;
 
 const providerHttpFailureClasses = new Set<string>(["provider_auth_rejected", "provider_quota_exhausted", "provider_rate_limited", "provider_server_error"]);
@@ -422,17 +424,20 @@ function classifyFailure(value: unknown, signal: AbortSignal | undefined, httpCl
       value instanceof GeminiHttpError && ownValue(value, "keyRejected") === true) : null;
     const streamDrop = providerStreamDrop(value);
     const providerError = providerErrorCode(value);
+    const rejectedParam = providerErrorParam(value);
     return { code: classified ?? code, reason, ...(status === undefined ? {} : { httpStatus: status }),
       ...(providerStatus === undefined ? {} : { provider_status: providerStatus }),
       ...(cause === undefined ? {} : { cause }),
       ...(streamDrop === null ? {} : { stream_drop: streamDrop }),
-      ...(providerError === null ? {} : { provider_error_code: providerError }) };
+      ...(providerError === null ? {} : { provider_error_code: providerError }),
+      ...(rejectedParam === null ? {} : { provider_error_param: rejectedParam }) };
   } catch { return { code: "unknown", reason: "unknown" }; }
 }
 
 function writeOperation(scope: ProviderObservation, startedAt: number,
   outcome: "started" | "completed" | "failed" | "cancelled", error?: unknown, signal?: AbortSignal,
-  result?: Readonly<{ provider_status?: ProviderStatus; action?: "retry"; code?: ObservedFailureCode; provider_error_code?: string }>) {
+  result?: Readonly<{ provider_status?: ProviderStatus; action?: "retry"; code?: ObservedFailureCode; provider_error_code?: string;
+    provider_error_param?: string }>) {
   const failure = observedFailure(error, signal);
   const code = result?.code ?? failure.code;
   // How far a stream had got when a timeout ended it (`streamProgress.ts`).
@@ -448,6 +453,7 @@ function writeOperation(scope: ProviderObservation, startedAt: number,
     provider_status: result?.provider_status ?? failure.provider_status ?? (empty ? "completed" : undefined), cause: failure.cause,
     httpStatus: failure.httpStatus, abort_source: failure.abort_source, stream_drop: failure.stream_drop,
     provider_error_code: result?.provider_error_code ?? failure.provider_error_code,
+    provider_error_param: result?.provider_error_param ?? failure.provider_error_param,
     ...(progress ? { last_byte_ms: progress.last_byte_ms, last_event_ms: progress.last_event_ms, response_started: progress.response_started } : {}),
     ...(empty ? { hidden_text: empty.hiddenText, step_count: empty.stepCount, step_types: empty.stepTypes } : {})
   });
@@ -463,8 +469,9 @@ function responseOutcome(value: unknown) {
     outcome: providerStatus === "cancelled" ? "cancelled" as const
       : error != null || providerStatus === "failed" || providerStatus === "incomplete" || providerStatus === "retrying" ? "failed" as const : "completed" as const,
     action: providerStatus === "retrying" ? "retry" as const : undefined,
-    // A polled response's own error record names the provider's identity.
+    // A polled response's own error record names the provider's identity and the parameter it rejected.
     provider_error_code: providerErrorCodeOf(error) ?? undefined,
+    provider_error_param: providerErrorParamOf(error) ?? undefined,
     code: observedFailureCode(error) !== "unknown" ? observedFailureCode(error)
       : providerStatus === "cancelled" ? "provider_response_cancelled" as const
       : error != null || providerStatus === "failed" || providerStatus === "incomplete" || providerStatus === "retrying" ? "provider_response_failed" as const : undefined

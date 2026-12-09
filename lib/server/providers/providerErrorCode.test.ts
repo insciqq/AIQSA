@@ -8,8 +8,10 @@ import { createFetchOpenAIChatCompletionClient } from "./openaiCompatibleChatTra
 import { parseOpenAIResponsesSse } from "./openaiResponsesResponse";
 import { createFetchOpenAIResponsesClient } from "./openaiResponsesTransport";
 import {
-  inheritProviderErrorCode, markProviderErrorCode, providerErrorCode, providerErrorCodeOf, providerErrorCodeOfBody
+  inheritProviderErrorCode, markProviderErrorCode, providerErrorCode, providerErrorCodeOf, providerErrorCodeOfBody, providerErrorParam,
+  providerErrorParamOf
 } from "./providerErrorCode";
+import { createTelemetryAggregator } from "../telemetry/aggregator";
 import { observedFailure, observeProviderOperation, observeProviderRoundRetry } from "./providerObservability";
 import { providerResponseFailure } from "./responseFailure";
 
@@ -111,5 +113,82 @@ describe("provider error identity", () => {
     })!) as Record<string, unknown>;
     expect(line("server_is_overloaded").provider_error_code).toBe("server_is_overloaded");
     expect(line(CANARY).provider_error_code).toBe("other");
+  });
+});
+
+describe("the parameter a provider rejected", () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  const PATH = "input[3].content[1].image_url";
+
+  it("keeps a field path, names any other value `other`, and is absent when the provider named none", () => {
+    expect(providerErrorParamOf({ code: "invalid_value", param: PATH, message: CANARY })).toBe(PATH);
+    expect(providerErrorParamOf({ param: "messages.2.content" })).toBe("messages.2.content");
+    expect(providerErrorParamOf({ param: "x".repeat(128) })).toBe("x".repeat(128));
+    for (const hostile of [CANARY + " with spaces", "x".repeat(129), "input/3", "input[3]\nSELECT", "ключ", "input-3", 42, { path: PATH }, [PATH]]) {
+      expect(providerErrorParamOf({ code: "invalid_value", param: hostile })).toBe("other");
+    }
+    for (const absent of [{ code: "invalid_value" }, { param: null }, { param: "" }, null, "invalid_value"]) {
+      expect(providerErrorParamOf(absent)).toBeNull();
+    }
+  });
+
+  it("travels with the failure out of sight of spreads and JSON, through a re-wrap, into the observed failure", () => {
+    const failure = providerResponseFailure("provider_response_failed", { error: { code: "invalid_value", param: PATH, message: CANARY } });
+    expect(failure).toMatchObject({ code: "provider_request_rejected" });
+    expect(providerErrorParam(failure)).toBe(PATH);
+    expect(JSON.stringify({ ...failure })).not.toContain(PATH);
+    expect(Object.keys(failure)).not.toContain("providerErrorParam");
+    const wrapped = inheritProviderErrorCode(new Error("wrapper"), failure);
+    expect(providerErrorParam(wrapped)).toBe(PATH);
+    expect(observedFailure(wrapped)).toMatchObject({ provider_error_code: "invalid_value", provider_error_param: PATH });
+    expect(observedFailure(providerResponseFailure("x", { error: { code: "invalid_value", param: `${CANARY} text` } })).provider_error_param)
+      .toBe("other");
+    expect(observedFailure(providerResponseFailure("x", { error: { code: "invalid_value", message: CANARY } }))).not.toHaveProperty("provider_error_param");
+    // Only the decoder's own mark counts: a copied or parsed property of that name never does.
+    expect(providerErrorParam(Object.assign(new Error("forged"), { providerErrorParam: "input.forged" }))).toBeNull();
+  });
+
+  it("names it in the operation record of a rejected request and of a failed response, never the message", async () => {
+    const rejected = createFetchOpenAIResponsesClient({ apiKey: "synthetic", fetchFn: async () => Response.json({ error: {
+      code: "invalid_value", message: CANARY, param: PATH, type: "invalid_request_error" } }, { status: 400 }) });
+    const failedStream = async () => {
+      for await (const event of parseOpenAIResponsesSse({ background: false, stream: true, responseBody: sseBody([
+        { type: "response.created", response: { id: "resp_1", status: "in_progress" } },
+        { type: "response.failed", response: { id: "resp_1", status: "failed", error: { code: "invalid_value", message: CANARY,
+          param: `${CANARY} not a path` } } }
+      ]) })) void event;
+    };
+    const sends: ReadonlyArray<readonly [string, () => Promise<unknown>]> = [[PATH, () => rejected.create({})], ["other", failedStream]];
+    for (const [param, send] of sends) {
+      const records = capture();
+      await observeProviderOperation(identity, "answer", send).catch(() => undefined);
+      expect(records()).toContainEqual(expect.objectContaining({ event: "provider_operation", outcome: "failed",
+        code: "provider_request_rejected", provider_error_code: "invalid_value", provider_error_param: param }));
+      expect(JSON.stringify(records())).not.toContain(CANARY);
+      vi.restoreAllMocks();
+    }
+    const records = capture();
+    await observeProviderOperation(identity, "answer", () => createFetchOpenAIResponsesClient({ apiKey: "synthetic",
+      fetchFn: async () => Response.json({ error: { code: "invalid_value", message: CANARY } }, { status: 400 }) }).create({}))
+      .catch(() => undefined);
+    expect(records().find((record) => record.event === "provider_operation")).not.toHaveProperty("provider_error_param");
+  });
+
+  it("validates the field at the logging leaf and keeps it in the incident's details", () => {
+    const line = (event: "run_execution" | "provider_operation", value: unknown) => JSON.parse(serializeEvent(event, {
+      run_id: "run-1", stage: event === "run_execution" ? "execution" : "answer", outcome: "failed", code: "provider_request_rejected",
+      // A value of any type, as a caller might pass it: the leaf decides what is written.
+      provider_error_code: "invalid_value", provider_error_param: value as string | undefined
+    })!) as Record<string, unknown>;
+    for (const event of ["run_execution", "provider_operation"] as const) {
+      expect(line(event, PATH).provider_error_param).toBe(PATH);
+      expect(line(event, CANARY + " text").provider_error_param).toBe("other");
+      expect(line(event, 7).provider_error_param).toBe("other");
+      expect(line(event, undefined)).not.toHaveProperty("provider_error_param");
+    }
+    const aggregator = createTelemetryAggregator();
+    aggregator.observe(line("run_execution", PATH));
+    expect(aggregator.drain().incidents).toEqual([expect.objectContaining({ event: "run_execution",
+      details: expect.objectContaining({ provider_error_code: "invalid_value", provider_error_param: PATH }) })]);
   });
 });
