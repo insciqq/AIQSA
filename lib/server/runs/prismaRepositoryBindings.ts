@@ -593,15 +593,20 @@ export async function repeatableReadTransaction<Value>(
     const remainingMs = runTransactionRemainingMs(options);
     try {
       return await prismaClient.$transaction(async (tx) => {
-        if (remainingMs !== null) {
-          const timeout = `${Math.max(1, remainingMs)}ms`;
+        // Waiting for a connection used part of the time (Prisma counts `timeout` from there): the statements get what
+        // is left now, and nothing commits past the deadline, so the work of a late transaction is rolled back.
+        const leftMs = runTransactionRemainingMs(options);
+        if (leftMs !== null) {
+          const timeout = `${Math.max(1, leftMs)}ms`;
           await tx.$queryRaw(Prisma.sql`
             SELECT
               set_config('lock_timeout', ${timeout}, true),
               set_config('statement_timeout', ${timeout}, true)
           `);
         }
-        return operation(tx);
+        const value = await operation(tx);
+        runTransactionRemainingMs(options);
+        return value;
       }, {
         isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
         maxWait: remainingMs ?? 10_000,
