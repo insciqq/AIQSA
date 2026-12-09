@@ -26,9 +26,9 @@ export type HeldResultImages = Readonly<{
 }>;
 
 /**
- * The image previews one run's tool results carry in its own requests (`read_chat_file`, `computer_read`): pixels live
- * only in this run's memory and in the process's direct-view budget (`lib/server/workspace/directImageView.ts`), never
- * in the transcript, so a later turn reads the result's text alone. Freed when the run settles.
+ * The image previews one run's tool results carry in its own requests (`read_chat_file`, `computer_read`, `generate_image`):
+ * pixels live only in this run's memory and in the process's direct-view budget (`lib/server/workspace/directImageView.ts`),
+ * never in the transcript, so a later turn reads the result's text alone. Freed when the run settles.
  */
 export function createHeldResultImages(input: Readonly<{
   request: ProviderRunRequest;

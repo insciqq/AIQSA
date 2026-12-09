@@ -9,13 +9,30 @@ import { imageDispatchMustStop } from "./errors";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChatAccess } from "../chats/access";
 import type { ProviderAttachment, ProviderRunRequest } from "../providers/types";
+import type { ProviderHistoryItem } from "../providers/history";
+import { projectTranscript, type TranscriptImages, type TranscriptItem } from "../engine/transcript";
+import { toolResultOutputText } from "../engine/toolResults";
+import { createHeldResultImages } from "../tools/heldResultImages";
+import { GENERATED_IMAGE_SEEN_NOTE, GENERATED_IMAGE_UNSEEN_NOTE } from "../tools/imageGeneration";
+import { createDirectImageBudget } from "../workspace/directImageView";
 import { StoredObjectTooLargeError, type StorageAdapter } from "../uploads/storage";
 
 const access = vi.hoisted(() => ({ value: null as ChatAccess | null }));
 vi.mock("../chats/access", () => ({ resolveChatAccess: vi.fn(async () => access.value) }));
 vi.mock("../providers/credentialSecrets", () => ({ decryptProviderCredentialSecret: vi.fn(() => "fixture-secret") }));
+// The real preview, unless a test makes it fail the way a decoder or the time limit does.
+const previewFault = vi.hoisted(() => ({ value: null as Error | null }));
+vi.mock("./rasterPreview", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./rasterPreview")>();
+  return { rasterPreview: vi.fn(async (...args: Parameters<typeof actual.rasterPreview>) => {
+    if (previewFault.value) throw previewFault.value;
+    return actual.rasterPreview(...args);
+  }) };
+});
 
 const { createPrismaImageGenerationService } = await import("./service");
+type ImageGenerationService = import("./service").ImageGenerationService;
+type GeneratedImageView = import("./service").GeneratedImageView;
 
 type Row = { id: string; byteSize: number; checksum: string | null; fileName: string; mimeType: string; storageKey: string;
   kind: string; status: string; savedAt: Date | null; userId: string | null };
@@ -665,5 +682,166 @@ describe("reading a requested earlier chat image", () => {
     const service = createPrismaImageGenerationService({ attachment: { findFirst } } as unknown as PrismaClient,
       { getObject: async () => ({ body, contentType: "image/gif" }) } as unknown as StorageAdapter);
     await expect(service.readConversationImage(scope)).rejects.toMatchObject({ code: "image_reference_unsupported" });
+  });
+});
+
+describe("the image a call made, shown to the answer model with that call's result", () => {
+  beforeEach(() => { access.value = personal; previewFault.value = null; });
+
+  const target = { model: "vision-model", provider: "openai" };
+  // Every other bound open: the model takes no image beside its input's own.
+  const noRoom = { imageBytes: 5_000_000, imageCount: 0, imagePixels: 30_000_000, payloadBytes: 50_000_000 };
+  const visionRequest = (overrides: Partial<ProviderRunRequest["modelCapabilities"]> = {}) => {
+    const base = request([], []);
+    return request([], [], { modelCapabilities: { ...base.modelCapabilities, ...overrides } });
+  };
+  /** The run's holder, as the tool registry makes it for a vision model on a route that renders result images. */
+  const holder = (forRequest = visionRequest()) => createHeldResultImages({ budget: createDirectImageBudget(), request: forRequest,
+    runEnded: null, runId: "run", toolName: "generate_image" });
+  const json = (result: Awaited<ReturnType<ImageGenerationService["execute"]>>) => {
+    const part = result.content[0]!;
+    if (part.type !== "json") throw new Error("Expected JSON");
+    return part.value as Record<string, unknown>;
+  };
+  /** The call's result as the next request of the producing run carries it, and as a later turn reads it. */
+  const projected = (result: Awaited<ReturnType<ImageGenerationService["execute"]>>, images?: TranscriptImages) => {
+    const items: TranscriptItem[] = [{ id: "c", kind: "tool_call", callId: result.callId, name: result.name, arguments: "{}" },
+      { id: "r", kind: "tool_result", callId: result.callId, name: result.name, outcome: result.status, output: toolResultOutputText(result) }];
+    return projectTranscript(items, target, images ? { images } : {})[1] as Extract<ProviderHistoryItem, { type: "tool_result" }>;
+  };
+
+  /** A successful generation and publication of `size`, or the stored image of an earlier one (`stored`) for `restore`. */
+  async function madeImage(size = { width: 2048, height: 1536 }) {
+    const image = await sharp({ create: { ...size, channels: 3, background: "#3a6ea5" } }).jpeg().toBuffer();
+    let claimToken: unknown = null;
+    const tx = { attachment: { create: vi.fn(async () => ({})) }, attachmentDeletionJob: { delete: vi.fn(async () => ({})) },
+      $queryRaw: vi.fn(async (query: readonly string[]) => query.join("?").includes("AttachmentDeletionJob") ? [{ claimToken }] : [{ id: "run" }]) };
+    const published = vi.fn(async (): Promise<Record<string, unknown> | null> => null);
+    const prisma = { $transaction: vi.fn(async (work: (client: typeof tx) => Promise<unknown>) => work(tx)),
+      providerRunBinding: { findFirst: vi.fn(async () => ({ executionSnapshot: mixedToolsImagePlan.snapshot })) },
+      attachment: { findFirst: published, findMany: vi.fn(async () => []) },
+      attachmentDeletionJob: { create: vi.fn(async ({ data }: { data: { claimToken: unknown } }) => { claimToken = data.claimToken; return {}; }),
+        updateMany: vi.fn(async () => ({ count: 0 })) },
+      modelRun: { findFirst: vi.fn(async () => ({ assistantMessageId: "answer", id: "run", status: "streaming", subagentTurn: null })) },
+      modelRunToolCall: { findFirst: vi.fn(async () => ({ id: "tool" })), count: vi.fn(async () => 0) },
+      providerModel: { findFirst: vi.fn(async () => ({ id: "model" })), findUnique: vi.fn(async () => null) },
+      providerCredentialVersion: { findFirst: vi.fn(async () => ({ id: "key", credentialId: "image-key", secretEnvelope: "envelope" })) },
+      usageEvent: { create: vi.fn(async () => ({ id: "usage" })), findUnique: vi.fn(async () => null) } };
+    const fetchFn = vi.fn<typeof fetch>(async () => Response.json({ data: [{ b64_json: image.toString("base64") }],
+      usage: { input_tokens: 3, output_tokens: 11, total_tokens: 14, cost: 0.04 } }));
+    const getObject = vi.fn(async () => ({ body: image, contentType: "image/jpeg" }));
+    const service = createPrismaImageGenerationService(prisma as unknown as PrismaClient,
+      { getObject, putObject: vi.fn(async () => undefined) } as unknown as StorageAdapter, { fetchFn, encryptionKey: () => Buffer.alloc(32) });
+    const call = { id: "call", name: "generate_image", arguments: { prompt: "PRIVATE prompt: make the cat half the size", image_ids: [] } };
+    const context = { runId: "run", userId: USER, persistedToolCallId: "tool", request: { chatId: "chat", imagePlan: mixedToolsImagePlan } };
+    /** The image an earlier execution of this call published, as `restore` finds it. */
+    const stored = (overrides: Record<string, unknown> = {}) => published.mockResolvedValue({ byteSize: image.byteLength,
+      checksum: createHash("sha256").update(image).digest("hex"), storageKey: "generated-images/earlier",
+      metadata: { image: { attachmentId: "earlier", byteSize: image.byteLength, fileName: "image-earlier.jpeg", mimeType: "image/jpeg",
+        width: size.width, height: size.height, sourceAttachmentIds: [] } }, ...overrides });
+    return { call, context, fetchFn, getObject, image, service, stored,
+      execute: (view?: GeneratedImageView) => service.execute(call, context, undefined, view ? { view } : undefined) };
+  }
+
+  it("attaches a preview fitted to 1024×1024 to the call's own result, which says so", async () => {
+    const h = await madeImage();
+    const held = holder();
+    const result = await h.execute({ held, round: 2 });
+    expect(result.status).toBe("complete");
+    expect(json(result)).toMatchObject({ displayed_in_chat: true, pixels_attached: true, note: GENERATED_IMAGE_SEEN_NOTE, width: 2048, height: 1536 });
+    const shown = projected(result, held.images);
+    expect(shown.images).toHaveLength(1);
+    expect(await sharp(Buffer.from(shown.images![0]!.data, "base64")).metadata()).toMatchObject({ width: 1024, height: 768, format: "png" });
+    expect(h.fetchFn).toHaveBeenCalledOnce();
+  });
+
+  it("asks for a comparison with the request when the model sees the image, and for no claim when it does not, never for a new call", () => {
+    expect(GENERATED_IMAGE_SEEN_NOTE).toMatch(/compare/i);
+    expect(GENERATED_IMAGE_SEEN_NOTE).toMatch(/what matches and what does not/);
+    expect(GENERATED_IMAGE_SEEN_NOTE).toMatch(/never restate the request as done/i);
+    expect(GENERATED_IMAGE_SEEN_NOTE).toMatch(/what you would change/);
+    expect(GENERATED_IMAGE_SEEN_NOTE).toMatch(/instead of calling generate_image again unasked/);
+    expect(GENERATED_IMAGE_UNSEEN_NOTE).toMatch(/not seen/);
+    expect(GENERATED_IMAGE_UNSEEN_NOTE).toMatch(/do not state what it shows or what changed/i);
+  });
+
+  it("says the pixels are not attached, and still succeeds, without a holder, decode slot, preview or request room", async () => {
+    const unseen = { displayed_in_chat: true, pixels_attached: false, note: GENERATED_IMAGE_UNSEEN_NOTE };
+    // No vision, or a route that renders no result image: the registry passes no holder.
+    const h = await madeImage();
+    const plain = await h.execute();
+    expect(plain.status).toBe("complete");
+    expect(json(plain)).toMatchObject(unseen);
+    expect(plain.artifacts).toEqual([expect.objectContaining({ data: expect.objectContaining({ artifactType: "image" }) })]);
+    expect(projected(plain, holder().images).images).toBeUndefined();
+
+    // No decode slot freed in time, or one that fails.
+    for (const prepare of [async () => null, async () => { throw new Error("fixture_slot_failure"); }]) {
+      const held = holder();
+      const busy = await (await madeImage()).execute({ held: { ...held, prepare }, round: 1 });
+      expect(json(busy)).toMatchObject(unseen);
+      expect(projected(busy, held.images).images).toBeUndefined();
+    }
+
+    // A preview the decoder or the time limit refuses.
+    previewFault.value = new ImageInputError("image_reference_unsupported");
+    const undecodable = holder();
+    const failed = await (await madeImage()).execute({ held: undecodable, round: 1 });
+    expect(failed.status).toBe("complete");
+    expect(json(failed)).toMatchObject(unseen);
+    expect(projected(failed, undecodable.images).images).toBeUndefined();
+    previewFault.value = null;
+
+    // The request's image room is full: the model's image count is taken.
+    const full = holder(visionRequest({ imageInputLimits: noRoom }));
+    const roomless = await (await madeImage()).execute({ held: full, round: 1 });
+    expect(json(roomless)).toMatchObject(unseen);
+    expect(projected(roomless, full.images).images).toBeUndefined();
+  });
+
+  it("keeps the result text a later turn reads identical to the text the producing turn read with the pixels", async () => {
+    const h = await madeImage();
+    const held = holder();
+    const result = await h.execute({ held, round: 1 });
+    const producing = projected(result, held.images);
+    const later = projected(result);
+    expect(producing.images).toHaveLength(1);
+    expect(later.images).toBeUndefined();
+    expect(later.output).toBe(producing.output);
+    expect(producing.output).toBe(toolResultOutputText(result));
+  });
+
+  it("shows a restored call's stored image like a new one, and says it is not attached when it cannot be read", async () => {
+    const h = await madeImage({ width: 1600, height: 900 });
+    h.stored();
+    const held = holder();
+    const restored = await h.execute({ held, round: 3 });
+    expect(h.fetchFn).not.toHaveBeenCalled();
+    expect(json(restored)).toMatchObject({ image_id: "earlier", pixels_attached: true, note: GENERATED_IMAGE_SEEN_NOTE });
+    expect(h.getObject).toHaveBeenCalledWith("generated-images/earlier", { maxBytes: h.image.byteLength, signal: expect.any(AbortSignal) });
+    const shown = projected(restored, held.images);
+    expect(await sharp(Buffer.from(shown.images![0]!.data, "base64")).metadata()).toMatchObject({ width: 1024, height: 576 });
+
+    // Without a holder, nothing is read.
+    const plain = await madeImage();
+    plain.stored();
+    expect(json(await plain.execute())).toMatchObject({ image_id: "earlier", pixels_attached: false, note: GENERATED_IMAGE_UNSEEN_NOTE });
+    expect(plain.getObject).not.toHaveBeenCalled();
+
+    // A lost object, a changed checksum or a full room: no throw, and the result says the pixels are not attached.
+    const lost = await madeImage();
+    lost.stored();
+    lost.getObject.mockRejectedValue(new Error("fixture_object_missing"));
+    const changed = await madeImage();
+    changed.stored({ checksum: "0".repeat(64) });
+    const roomless = await madeImage();
+    roomless.stored();
+    for (const [made, held] of [[lost, holder()], [changed, holder()], [roomless, holder(visionRequest({ imageInputLimits: noRoom }))]] as const) {
+      const result = await made.execute({ held, round: 1 });
+      expect(result.status).toBe("complete");
+      expect(json(result)).toMatchObject({ image_id: "earlier", pixels_attached: false, note: GENERATED_IMAGE_UNSEEN_NOTE });
+      expect(projected(result, held.images).images).toBeUndefined();
+      expect(made.fetchFn).not.toHaveBeenCalled();
+    }
   });
 });

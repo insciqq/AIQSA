@@ -18,6 +18,20 @@ export const IMAGE_EDITING_GUIDANCE =
   "Check relevant pixel/geometry invariants and inspect the result with an available direct viewer or System Vision when needed. A filename, stdout or successful save is not visual inspection. " +
   "Report saving, decode/reopen checks, direct or System Vision inspection, and target-application validation separately, claiming only checks actually performed.";
 
+/**
+ * What a successful generate_image result tells the answer model (operator decision 2026-12-09): models wrote "done" about
+ * edits the image model had not made, from a result that held only an id and a size. With a preview attached (`pixels_attached`)
+ * it reports what it sees against the request; without one it claims nothing about the image. Neither asks for another call:
+ * a mismatch goes to the user, who decides whether to try again.
+ */
+export const GENERATED_IMAGE_SEEN_NOTE =
+  "A preview of the generated image is attached to this result in this answer. Compare it with the request and tell the user " +
+  "what matches and what does not; never restate the request as done. If something does not match, say what you would change " +
+  "instead of calling generate_image again unasked.";
+export const GENERATED_IMAGE_UNSEEN_NOTE =
+  "The image is shown to the user, but you have not seen it: do not state what it shows or what changed, beyond what an image " +
+  "tool you call reports.";
+
 export function imageGenerationTool(plan: AcceptedImageGenerationPlan): RunTool {
   const model = plan.snapshot.model;
   if (model.adapterKind === "fake" || !model.image) throw new Error("image_configuration_invalid");

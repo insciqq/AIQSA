@@ -10,6 +10,9 @@ import {
   MANAGE_MEMORY_RUN_SCOPED_NOTE, PAST_CHATS_RUN_SCOPED_NOTE, WORKSPACE_RESOURCE_KEY, buildToolRegistry, engineMcpBindings, engineSnapshotMcpBindings, mcpResourceKey,
   type EngineMcpBinding, type ToolRegistryInput
 } from "./toolRegistry";
+import { mixedToolsImagePlan } from "@/tests/support/openRouterTools";
+import type { GeneratedImageView } from "../images/service";
+import type { ModelToolCall } from "../tools/types";
 import { transcriptRecord } from "./toolBatch";
 import { READ_TOOL_RESULT_NAME } from "./toolResults";
 
@@ -357,6 +360,46 @@ describe("native tool registry", () => {
       expect(off.images).toBeUndefined();
     }
     expect(captures).not.toHaveBeenCalled();
+  });
+
+  it("hands generate_image the run's holder only for a vision model on a route that renders result images, chained into the images", async () => {
+    const preview = { bytes: Buffer.from("synthetic generated preview"), height: 768, mimeType: "image/png" as const, width: 1024 };
+    const output = JSON.stringify({ image_id: "made", pixels_attached: true });
+    const execute = vi.fn(async (call: ModelToolCall, _context: unknown, _signal?: AbortSignal, options?: { view?: GeneratedImageView }) => {
+      const held = options?.view?.held.hold(call, options.view.round, preview, output) === true;
+      return { callId: call.id, content: [{ type: "json" as const, value: { image_id: "made", pixels_attached: held } }],
+        name: call.name, status: "complete" as const };
+    });
+    const vision = { ...request().modelCapabilities, vision: true };
+    const workspace = { enabled: true } as unknown as ProviderRunRequest["workspace"];
+    const registry = (extra: Partial<ProviderRunRequest>, resultImages: boolean) => buildToolRegistry(input({
+      request: request({ imagePlan: mixedToolsImagePlan, ...extra }), ...(resultImages ? { resultImages: true as const } : {}),
+      services: { images: { execute, withConversationPixels: vi.fn() }, repository: {} as never, savedResults: { read: vi.fn(async () => null) } } }));
+    const run = async (tools: Awaited<ReturnType<typeof buildToolRegistry>>, id: string) => {
+      const call = { arguments: { image_ids: [], prompt: "A cat" }, id, name: "generate_image" };
+      const result = await tools.resolve("generate_image")!.execute({ call, ordinal: 0, persistedToolCallId: `row-${id}`, round: 2,
+        signal: new AbortController().signal });
+      const item = { callId: id, id: `item-${id}`, kind: "tool_result" as const, name: "generate_image", outcome: "complete" as const, output };
+      return { item, options: execute.mock.calls.at(-1)![3], result };
+    };
+
+    // A Workspace run with no other image tool: generate_image's holder alone makes the run's images.
+    const seen = await registry({ modelCapabilities: vision, workspace }, true);
+    const shown = await run(seen, "c1");
+    expect(shown.options).toEqual({ view: { held: expect.objectContaining({ hold: expect.any(Function), prepare: expect.any(Function) }), round: 2 } });
+    expect(shown.result.content).toEqual([{ type: "json", value: { image_id: "made", pixels_attached: true } }]);
+    expect(seen.images?.attached(shown.item)).toMatchObject({ image: { data: preview.bytes.toString("base64"), mimeType: "image/png" } });
+    // Chained after read_chat_file without a Workspace: both previews resolve through the one chain.
+    const chat = await registry({ modelCapabilities: vision }, true);
+    expect(chat.images?.attached((await run(chat, "c2")).item)).toBeDefined();
+
+    // No vision, or a route that renders no result image: no holder, nothing held, and no images where nothing else holds any.
+    for (const tools of [await registry({ workspace }, true), await registry({ modelCapabilities: vision, workspace }, false)]) {
+      const plain = await run(tools, "c3");
+      expect(plain.options).toBeUndefined();
+      expect(plain.result.content).toEqual([{ type: "json", value: { image_id: "made", pixels_attached: false } }]);
+      expect(tools.images).toBeUndefined();
+    }
   });
 
   it("maps the run's accepted bindings to their rows by server", () => {
