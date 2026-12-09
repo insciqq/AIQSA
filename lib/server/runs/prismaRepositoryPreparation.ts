@@ -98,6 +98,36 @@ function workspaceBusy(plan: Pick<WorkspaceRunAdmissionPlan, "runId">, reason: s
   return new WorkspaceRunConflictError("workspace_busy", reason);
 }
 
+/** Whether a command of the session is still open or was accepted and never registered. */
+async function sessionRunsCommands(tx: Prisma.TransactionClient, sessionId: string): Promise<boolean> {
+  const openExecutions = await tx.workspaceExecution.count({
+    where: { workspaceSessionId: sessionId, state: { in: [...WORKSPACE_EXECUTION_OPEN_STATES] } }
+  });
+  if (openExecutions > 0) return true;
+  return await tx.modelRunToolCall.count({ where: {
+    ...UNREGISTERED_WORKSPACE_COMMAND_FILTER,
+    workspaceRunBinding: { workspaceSessionId: sessionId }
+  } }) > 0;
+}
+
+/**
+ * A reservation refused for a hold in passing (`WORKSPACE_HELD_IN_PASSING`) is checked once more for what makes the
+ * Workspace busy for real, which an export or a closing operation refuses before (`workspaceJoinRefusal`): a failed
+ * session, one being deleted, or a command still open or never registered (a stopped run's command finishing). That
+ * refusal stands instead, so no message waits for it and a Regenerate does not retry it. The caller holds the session
+ * lock the reservation took.
+ */
+async function workspaceBusyForReal(
+  tx: Prisma.TransactionClient, plan: WorkspaceRunAdmissionPlan, refusal: unknown
+): Promise<unknown> {
+  if (!workspaceHeldInPassing(refusal)) return refusal;
+  const session = await tx.workspaceSession.findUnique({ select: { id: true, state: true }, where: { chatId: plan.chatId } });
+  if (!session) return refusal;
+  if (session.state === "FAILED") return workspaceBusy(plan, "workspace_busy_session_failed");
+  if (session.state === "DELETING") return workspaceBusy(plan, "workspace_busy_session_state");
+  return await sessionRunsCommands(tx, session.id) ? workspaceBusy(plan, "workspace_busy_open_work") : refusal;
+}
+
 export async function reserveAcceptedWorkspaceSession(
   tx: Prisma.TransactionClient, plan: WorkspaceRunAdmissionPlan
 ): Promise<void> {
@@ -153,14 +183,7 @@ export async function reserveAcceptedWorkspaceSession(
     // Session-operation fence: background export recovery claims its lease
     // under this same row lock only while the chat has no active run, and a
     // new run must not mutate the sandbox while such a lease streams outputs.
-    const openExecutions = await tx.workspaceExecution.count({
-      where: { workspaceSessionId: existing.id, state: { in: [...WORKSPACE_EXECUTION_OPEN_STATES] } }
-    });
-    const unregisteredCommands = await tx.modelRunToolCall.count({ where: {
-      ...UNREGISTERED_WORKSPACE_COMMAND_FILTER,
-      workspaceRunBinding: { workspaceSessionId: existing.id }
-    } });
-    if (openExecutions > 0 || unregisteredCommands > 0) throw workspaceBusy(plan, "workspace_busy_open_work");
+    if (await sessionRunsCommands(tx, existing.id)) throw workspaceBusy(plan, "workspace_busy_open_work");
     const liveExports = await tx.workspaceRunBinding.count({
       where: {
         exportLeaseExpiresAt: { gt: new Date() },
@@ -257,9 +280,10 @@ export async function insertAcceptedWorkspaceRunBinding(
     try {
       await reserveAcceptedWorkspaceSession(tx, plan);
     } catch (error) {
+      const refusal = await workspaceBusyForReal(tx, plan, error);
       // The session matched this run's plan and is only handing the previous answer's Workspace over: the run waits
       // for it as a successor instead of refusing the message (operator decision 2026-12-09).
-      if (sessionClaim !== "claim_or_wait" || !input.workspaceFollowup || !workspaceHeldInPassing(error)) throw error;
+      if (sessionClaim !== "claim_or_wait" || !input.workspaceFollowup || !workspaceHeldInPassing(refusal)) throw refusal;
       waits = true;
     }
   }

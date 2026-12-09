@@ -1,10 +1,11 @@
 import type { Prisma } from "@prisma/client";
+import failureCodes from "../observability/failureCodes.json";
 import { describe, expect, it, vi } from "vitest";
 import type { PreparingRunAdmissionInput } from "./runRepositoryContract";
 import { ActiveRunConflictError, WorkspaceRunConflictError } from "./runRepositoryContract";
 import {
   followupExpired, followupReleased, prepareWorkspaceFollowupAdmission, storeWorkspaceFollowupAdmission,
-  WORKSPACE_FOLLOWUP_PREVIOUS_RUN, WORKSPACE_FOLLOWUP_WAIT_MS, workspaceHeldInPassing
+  WORKSPACE_FOLLOWUP_PREVIOUS_RUN, WORKSPACE_FOLLOWUP_WAIT_MS, WORKSPACE_HELD_IN_PASSING, workspaceHeldInPassing
 } from "./workspaceFollowupPersistence";
 
 type Row = Readonly<{ id: string; subagentTurnId: string | null; workspaceWaitPending: boolean }>;
@@ -107,6 +108,7 @@ describe("the Workspace held in passing", () => {
       expect(workspaceHeldInPassing(new WorkspaceRunConflictError("workspace_busy", reason))).toBe(false);
     }
     expect(workspaceHeldInPassing(new WorkspaceRunConflictError("workspace_disabled", "workspace_busy_live_export"))).toBe(false);
+    for (const reason of WORKSPACE_HELD_IN_PASSING) expect(failureCodes).toContain(reason);
   });
 
   it("marks a stored successor that waits only for it, which no predecessor outcome holds back and whose timeout is workspace_busy", async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import failureCodes from "../observability/failureCodes.json";
 import { withWorkspaceSessionExclusive, workspaceJoinRefusal } from "./attachments";
 
 function gate() {
@@ -51,5 +52,13 @@ describe("why a run cannot join the chat's Workspace", () => {
       .toBe("workspace_busy_join_closing");
     expect(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt: lapsed, operationOwner: "run:run-0" }))
       .toBe("workspace_busy_join_closing_lapsed");
+  });
+
+  it("names every refusal with a registered failure code, so the audit keeps it instead of `unknown`", async () => {
+    const owners = [["export:run-0:token", null], ["export:run-0:token", new Date(Date.now() - 1)], ["maintenance:token", null],
+      ["run:run-0", new Date(Date.now() + 60_000)], ["run:run-0", new Date(Date.now() - 1)], ["run:run-0", null]] as const;
+    for (const [operationOwner, operationExpiresAt] of owners) {
+      expect(failureCodes).toContain(await workspaceJoinRefusal(noAttachments, { ...session, operationExpiresAt, operationOwner }));
+    }
   });
 });

@@ -100,7 +100,7 @@ describe("Workspace follow-up coordinator", () => {
     expect(deps.fail).toHaveBeenCalledWith(claim, expect.objectContaining({ code: "workspace_followup_interrupted" }));
   });
 
-  it.each(["workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing", "workspace_busy_join_closing_lapsed"])(
+  it.each(["workspace_busy_live_export", "workspace_busy_join_export", "workspace_busy_join_closing"])(
     "keeps a successor waiting while the previous answer's files are still handed over (%s)", async (reason) => {
       vi.useFakeTimers();
       for (const waitsForWorkspace of [false, true]) {
@@ -119,6 +119,19 @@ describe("Workspace follow-up coordinator", () => {
         expect(deps.fail).not.toHaveBeenCalled();
       }
     });
+
+  it("keeps a successor behind an active run retrying through a closing operation, lapsed or not, as before", async () => {
+    vi.useFakeTimers();
+    for (const reason of ["workspace_busy_join_closing_lapsed", "workspace_busy_join_no_active_run", "workspace_busy_join_no_attachment"]) {
+      const { claim, coordinator, deps } = fixture();
+      vi.mocked(deps.repository.claim).mockReset().mockResolvedValueOnce(claim).mockResolvedValue(null);
+      vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", reason));
+      const first = coordinator.runOne();
+      await vi.advanceTimersByTimeAsync(WORKSPACE_FOLLOWUP_BUSY_RETRY_MS);
+      expect(await first).toBe(true);
+      expect(deps.fail).not.toHaveBeenCalled();
+    }
+  });
 
   it("starts a run that waited only for the Workspace whatever its settled predecessor's outcome", async () => {
     for (const predecessor of [{ errorPayload: null, status: "cancelled" },
@@ -140,8 +153,9 @@ describe("Workspace follow-up coordinator", () => {
   });
 
   it("fails a run that waited only for the Workspace as workspace_busy when another holder takes it", async () => {
-    for (const reason of ["workspace_busy_join_not_run_operation", "workspace_busy_join_export_lapsed", "workspace_busy_open_work",
-      "workspace_busy_session_failed"]) {
+    // A lapsed hold is taken over only once no run of the chat waits (`lib/server/workspace/cleanup.ts`): the run frees it.
+    for (const reason of ["workspace_busy_join_not_run_operation", "workspace_busy_join_export_lapsed", "workspace_busy_join_closing_lapsed",
+      "workspace_busy_join_no_active_run", "workspace_busy_join_no_attachment", "workspace_busy_open_work", "workspace_busy_session_failed"]) {
       const { claim, coordinator, deps, loaded } = fixture();
       vi.mocked(deps.repository.load).mockResolvedValue(workspaceOnly(loaded));
       vi.mocked(deps.continueRun).mockRejectedValueOnce(new WorkspaceRunConflictError("workspace_busy", reason));

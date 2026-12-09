@@ -29,10 +29,13 @@ function workspaceBusy(error: unknown): error is WorkspaceRunConflictError {
 
 /**
  * A transient refusal: the activation is tried again, never failed, and its admission's deadline bounds the retries
- * (`followupExpired`). Every other refusal, a failed session included, still fails the successor visibly.
+ * (`followupExpired`). Every other refusal, a failed session included, still fails the successor visibly. A run that
+ * waits only for the Workspace retries only what its admission waited for: a lapsed or abandoned hold is taken over
+ * once no run of the chat waits (`lib/server/workspace/cleanup.ts`), so the waiting run frees it as `workspace_busy`.
  */
-function workspaceBusyForNow(error: unknown): boolean {
-  return workspaceBusy(error) && error.reason !== undefined && WORKSPACE_OPERATION_IN_PASSING.has(error.reason);
+function workspaceBusyForNow(error: unknown, waitsForWorkspace: boolean): boolean {
+  return workspaceBusy(error) && error.reason !== undefined &&
+    (waitsForWorkspace ? WORKSPACE_HELD_IN_PASSING : WORKSPACE_OPERATION_IN_PASSING).has(error.reason);
 }
 
 /**
@@ -106,7 +109,7 @@ export function createWorkspaceFollowupCoordinator(deps: WorkspaceFollowupCoordi
       signal.throwIfAborted();
       await deps.continueRun({ claim, loaded, releaseRegistry: registration.release, signal });
     } catch (error) {
-      if (workspaceBusyForNow(error) && !signal.aborted) {
+      if (workspaceBusyForNow(error, waitsForWorkspace) && !signal.aborted) {
         logEvent("job_attempt", { subsystem: "workspace", stage: "process", outcome: "failed", action: "wait",
           code: "workspace_followup_workspace_busy" });
         // Released after the pause, so the next pump claims it again.
