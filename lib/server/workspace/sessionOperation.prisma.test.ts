@@ -15,7 +15,7 @@ import {
 import { hashCanonicalMcpValue } from "@/lib/server/mcp/definitions";
 import { prisma } from "@/lib/server/prisma";
 import { activateWorkspaceFollowupWithClient, admitPreparingRunWithClient } from "@/lib/server/runs/prismaRepositoryPreparation";
-import { createWorkspaceFollowupRepository } from "@/lib/server/runs/workspaceFollowupPersistence";
+import { createWorkspaceFollowupRepository, WORKSPACE_FOLLOWUP_PREVIOUS_RUN } from "@/lib/server/runs/workspaceFollowupPersistence";
 import { createPrismaRunRepository } from "@/lib/server/runs/prismaRepository";
 import { createPrismaRunFollowupOperations } from "@/lib/server/runs/prismaRepositoryFollowups";
 import { loadProviderAdmissionPlan } from "@/lib/server/providerRuntime/admission";
@@ -134,6 +134,29 @@ async function publishedPredecessor() {
     expect(await createNativeRunStore(prisma).complete(completion)).toBe(true);
   };
   return { ...value, completion, nextRequest, previous, releasePrevious, repository };
+}
+
+/** An active background sub-agent run the chat's `parentRunId` started; it never attached to the Workspace. */
+async function backgroundSubagent(value: Readonly<{ chatId: string; userId: string }>, parentRunId: string) {
+  const parent = await prisma.modelRun.findUniqueOrThrow({ select: { userMessageId: true }, where: { id: parentRunId } });
+  const call = await prisma.modelRunToolCall.create({ data: { arguments: {}, modelRunId: parentRunId, ordinal: 0,
+    providerCallId: `call-${randomUUID()}`, roundIndex: 0, toolName: "call_subagent" } });
+  const thread = await prisma.subagentThread.create({ data: { anchorRunId: parentRunId, chatId: value.chatId, name: "researcher",
+    userId: value.userId } });
+  const turn = await prisma.subagentTurn.create({ data: { chatId: value.chatId, mode: "background", modelId: "fake-qsa",
+    parentRunId, parentToolCallId: call.id, provider: "fake", threadId: thread.id, userId: value.userId } });
+  return prisma.modelRun.create({ data: { chatId: value.chatId, id: randomUUID(), modelId: "fake-qsa", normalizedRequest: {},
+    provider: "fake", status: "streaming", subagentThreadId: thread.id, subagentTurnId: turn.id, userId: value.userId,
+    userMessageId: parent.userMessageId } });
+}
+
+/** What an admission did: committed, or the failure's class, Prisma code and the PostgreSQL code its metadata names. */
+async function admissionOutcome(admit: Promise<unknown>) {
+  return admit.then(() => "committed", (error: unknown) => {
+    const failure = error as { code?: unknown; meta?: { code?: unknown }; name?: unknown };
+    return { code: failure.code, metaCode: failure.meta?.code, name: failure.name,
+      ownershipConflict: error instanceof Error && error.message.includes("workspace_followup_ownership_conflict") };
+  });
 }
 
 describe("Prisma Workspace operation admission", () => {
@@ -280,6 +303,54 @@ describe("Prisma Workspace operation admission", () => {
     expect(await followups.load(currentClaim!)).not.toBeNull();
     await value.repository.continueWorkspacePreparedRun!({ admission, created, claimToken: currentClaim!.claimToken });
     expect(await followups.markAnswerDispatched(currentClaim!)).toBe(true);
+  });
+
+  it("admits a send behind a settled answer whose export holds the Workspace, beside an active background sub-agent", async () => {
+    const value = await publishedPredecessor();
+    const subagent = await backgroundSubagent(value, value.previous.runId);
+    await value.releasePrevious();
+    // The settled answer's files are still exported, while its background sub-agent goes on without the Workspace.
+    const exporting = await prisma.workspaceSession.update({ where: { id: value.session.id }, data: {
+      operationExpiresAt: new Date(Date.now() + 60_000), operationOwner: `export:${value.previous.runId}:token`, state: "RUNNING"
+    } });
+    const admission = { ...await value.plan(), workspaceFollowup: { admissionKey: randomBytes(32).toString("hex"),
+      predecessorRunId: WORKSPACE_FOLLOWUP_PREVIOUS_RUN, snapshot: { version: 1 } } };
+    let created: Awaited<ReturnType<typeof admitPreparingRunWithClient>> | undefined;
+    expect(await admissionOutcome(admitPreparingRunWithClient(prisma, admission).then((admitted) => { created = admitted; })))
+      .toBe("committed");
+    expect(created?.deferredWorkspace).toBe(true);
+    expect(await prisma.modelRun.findUniqueOrThrow({ where: { id: created!.runId } }))
+      .toMatchObject({ status: "preparing", workspaceWaitPending: true });
+    expect(await prisma.workspaceFollowup.findUniqueOrThrow({ where: { modelRunId: created!.runId } }))
+      .toMatchObject({ predecessorRunId: value.previous.runId, state: "waiting" });
+    expect(await prisma.modelRun.findUniqueOrThrow({ where: { id: subagent.id } })).toMatchObject({ status: "streaming" });
+    expect(await prisma.workspaceSession.findUniqueOrThrow({ where: { id: value.session.id } })).toEqual(exporting);
+  });
+
+  it("admits a send behind an answer still handing its Workspace off while a background sub-agent runs", async () => {
+    const value = await publishedPredecessor();
+    await backgroundSubagent(value, value.previous.runId);
+    let created: Awaited<ReturnType<typeof admitPreparingRunWithClient>> | undefined;
+    expect(await admissionOutcome(admitPreparingRunWithClient(prisma, await value.nextRequest()).then((admitted) => { created = admitted; })))
+      .toBe("committed");
+    expect(created?.deferredWorkspace).toBe(true);
+    expect(await prisma.workspaceFollowup.findUniqueOrThrow({ where: { modelRunId: created!.runId } }))
+      .toMatchObject({ predecessorRunId: value.previous.runId, state: "waiting" });
+  });
+
+  it("still refuses a main-agent run beside a waiting one, unless it is the predecessor whose answer is complete", async () => {
+    const value = await publishedPredecessor();
+    const created = await admitPreparingRunWithClient(prisma, await value.nextRequest());
+    expect(created.deferredWorkspace).toBe(true);
+    // The predecessor's answer is complete: it may run beside its successor, but not with its answer reopened.
+    await expect(admissionOutcome(prisma.modelRun.update({ data: { answerCompletedAt: null }, where: { id: value.previous.runId } })))
+      .resolves.toMatchObject({ ownershipConflict: true });
+    await value.releasePrevious();
+    // Another main-agent run of the chat never executes while one waits.
+    const question = await prisma.message.create({ data: { chatId: value.chatId, content: textMessageContent("Elsewhere"), role: "user" } });
+    await expect(admissionOutcome(prisma.modelRun.create({ data: { chatId: value.chatId, id: randomUUID(), modelId: "fake-qsa",
+      normalizedRequest: {}, provider: "fake", status: "streaming", userId: value.userId, userMessageId: question.id } })))
+      .resolves.toMatchObject({ ownershipConflict: true });
   });
 
   it("refuses a waiting successor whose accepted branch changed before handoff", async () => {
