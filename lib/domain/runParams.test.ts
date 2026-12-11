@@ -108,6 +108,20 @@ describe("run parameter validation", () => {
     ).toEqual({ code: reasoningModeNotAvailableError, ok: false });
   });
 
+  it("refuses GPT-6.3 Astra's unsupported Pro mode before dispatch and sends no mode for standard, while GPT-6.2 Astra keeps Pro", () => {
+    const controls = openAiControls("gpt-6.3-astra");
+    expect(controls.reasoningMode).toBeUndefined();
+    expect(validateRunParams({ controls, params: { reasoning: { effort: "medium", mode: "pro", summary: "auto" } }, provider: "openai" }))
+      .toEqual({ code: reasoningModeNotAvailableError, ok: false });
+    expect(validateRunParams({ controls, params: { reasoning: { effort: "max", mode: "standard", summary: "auto" } }, provider: "openai" }))
+      .toEqual({ ok: true, params: { reasoning: { effort: "max", summary: "auto" } } });
+    const astra = defaultProviderModels.find((entry) => entry.provider === "openai" && entry.modelId === "gpt-6.3-astra")!;
+    expect(astra.defaultParams.reasoning).not.toHaveProperty("mode");
+    expect(validateRunParams({ controls: openAiControls("gpt-6.2-astra"),
+      params: { reasoning: { effort: "medium", mode: "pro", summary: "auto" } }, provider: "openai" }))
+      .toEqual({ ok: true, params: { reasoning: { effort: "medium", mode: "pro", summary: "auto" } } });
+  });
+
   it("refuses a reasoning mode a codex-lb row does not offer by name, accepts a neutral standard as no mode", () => {
     const controls = fallbackParameterControls({
       adapterKind: "openai_responses_compatible",

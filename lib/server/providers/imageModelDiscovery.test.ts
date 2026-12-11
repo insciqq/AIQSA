@@ -16,6 +16,15 @@ describe("image discovery", () => {
     } } });
     expect(models[0]!.image.parameters).not.toHaveProperty("url");
   });
+  it("keeps OpenRouter's 8K size for Nano Banana 3 out of the discovered controls", () => {
+    const [model] = imageModelsFromCatalog({ data: [{ id: "google/gemini-nano-banana-3", architecture: {
+      input_modalities: ["image", "text"], output_modalities: ["image", "text"] }, supported_parameters: {
+      resolution: { type: "enum", values: ["1K", "2K", "4K", "8K"] }, aspect_ratio: { type: "enum", values: ["1:1", "8:1"] } } }] }, "openrouter");
+    expect(model?.image.parameters).toEqual({
+      resolution: { type: "enum", values: ["1K", "2K", "4K"] }, aspect_ratio: { type: "enum", values: ["1:1", "8:1"] }
+    });
+  });
+
   it("recognizes native Gemini image models, Nano Banana 2.1 and 3 included, and leaves answer models out", () => {
     expect(imageModelsFromCatalog({ models: [
       { name: "models/gemini-nano-banana-3", displayName: "Nano Banana 3" },

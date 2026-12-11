@@ -70,17 +70,37 @@ export function normalizeImageModelConfiguration(value: unknown): ImageModelConf
   return { profile, parameters };
 }
 
+// Output sizes past 4K exceed IMAGE_MAX_PIXELS (Nano Banana 3's 8K is 8192x8192 at 1:1, checked 2026-12-11), so each
+// such image would be paid for and then refused as too large: a routed model never offers them, whatever its catalog says.
+const OVERSIZED_IMAGE_SIZE = /^(?:[5-9]|[1-9]\d+)K$/iu;
+
+/** The definitions without output sizes the product would refuse to store; a size control left empty is dropped. */
+export function storableImageParameterDefinitions(parameters: ImageParameterDefinitions): ImageParameterDefinitions {
+  const storable = { ...parameters };
+  for (const name of ["resolution", "image_size"] as const) {
+    const definition = storable[name];
+    if (definition?.type !== "enum") continue;
+    const values = definition.values.filter((value) => !OVERSIZED_IMAGE_SIZE.test(value));
+    if (values.length) storable[name] = { type: "enum", values };
+    else delete storable[name];
+  }
+  return storable;
+}
+
 export function imageParameterDefinitions(image: ImageModelConfiguration, modelId: string): ImageParameterDefinitions {
-  if (image.profile === "openrouter") return image.parameters ?? {};
+  if (image.profile === "openrouter") return storableImageParameterDefinitions(image.parameters ?? {});
   if (image.profile === "gemini") {
     // https://ai.google.dev/gemini-api/docs/image-generation (Nano Banana 2.1 checked 2026-11-13, 3 on
     // 2026-12-11). Nano Banana 3 also renders 8K, which is not offered: its frames (8192x8192 at 1:1)
-    // exceed IMAGE_MAX_PIXELS, so every such answer would be refused as too large.
-    const nanoBanana = modelId.startsWith("gemini-nano-banana-2.1") || modelId.startsWith("gemini-nano-banana-3");
+    // exceed IMAGE_MAX_PIXELS, so every such answer would be refused as too large. Its 1:4, 4:1, 1:8 and
+    // 8:1 frames stay within the bound up to 4K (2048x8192 and 1408x11264 at most).
+    const nanoBanana3 = modelId.startsWith("gemini-nano-banana-3");
+    const nanoBanana = modelId.startsWith("gemini-nano-banana-2.1") || nanoBanana3;
     const modern = modelId.startsWith("gemini-3") || nanoBanana;
     const flashLite = modelId.startsWith("gemini-3.1-flash-lite-image");
     return {
-      aspect_ratio: enumeration("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"),
+      aspect_ratio: enumeration("1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
+        ...(nanoBanana3 ? ["1:4", "4:1", "1:8", "8:1"] : [])),
       ...(modern ? { image_size: flashLite ? enumeration("1K") : enumeration("1K", "2K", "4K") } : {}),
       mime_type: enumeration("image/jpeg"),
       ...(nanoBanana ? { thinking_level: enumeration("minimal", "medium", "high") }

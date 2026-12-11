@@ -144,8 +144,12 @@ const openRouterParams = defaultOpenRouterParams();
 // (https://developers.openai.com/api/docs/models, GPT-6.2 checked 2026-11-19, GPT-6.3 Astra 2026-12-11). GPT-6.1 Terra
 // accepts none through max (https://developers.openai.com/api/docs/models/gpt-6.1-terra, checked 2026-11-25).
 const openAIReasoningRequiredModels = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]);
+// No Pro reasoning mode (https://developers.openai.com/api/docs/guides/reasoning, checked 2026-12-11; a live
+// request with `reasoning.mode: "pro"` returned unsupported_value): these models get no mode control and send no mode.
+const openAIProModeUnsupportedModels = new Set(["gpt-6.3-astra"]);
 
 function openAIReasoningModel(modelId: string, displayName: string): ProviderModelTemplate {
+  const proMode = !openAIProModeUnsupportedModels.has(modelId);
   return {
     provider: "openai",
     modelId,
@@ -167,7 +171,7 @@ function openAIReasoningModel(modelId: string, displayName: string): ProviderMod
       ...openAIResponsesParams,
       reasoning: {
         ...openAIResponsesParams.reasoning,
-        mode: "standard"
+        ...(proMode ? { mode: "standard" as const } : {})
       }
     },
     parameterControls: controls({
@@ -186,11 +190,11 @@ function openAIReasoningModel(modelId: string, displayName: string): ProviderMod
           : ["none", "low", "medium", "high", "xhigh", "max"],
         supported: true
       },
-      reasoningMode: {
+      ...(proMode ? { reasoningMode: {
         defaultValue: "standard",
         options: ["standard", "pro"],
         supported: true
-      },
+      } } : {}),
       stream: {
         defaultValue: false,
         supported: true

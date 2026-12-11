@@ -118,12 +118,14 @@ function controlOptions(value: unknown): string[] {
 function compatibleCapabilities(entry: Record<string, unknown>): AdminCompatibleDiscoveredCapabilities {
   const capabilities = isRecord(entry.capabilities) ? entry.capabilities : {};
   const metadata = isRecord(entry.metadata) ? entry.metadata : {};
+  // Codex LB lists `persistent` among GPT-6.3 Astra's levels, but it is no `reasoning.effort` value: OpenAI's
+  // persistent reasoning omits the effort, and Codex LB refused a request naming it with invalid_value (2026-12-11).
   const reasoningEfforts = controlOptions(
     metadata.supported_reasoning_levels ??
     entry.supported_reasoning_levels ??
     metadata.reasoning_efforts ??
     entry.reasoning_efforts
-  );
+  ).filter((effort) => effort !== "persistent");
   const reasoningModes = controlOptions(
     metadata.supported_reasoning_modes ??
     entry.supported_reasoning_modes ??

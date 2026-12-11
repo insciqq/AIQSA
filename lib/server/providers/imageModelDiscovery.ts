@@ -1,5 +1,7 @@
 import type { AdminImageDiscoveredEndpoint, AdminImageDiscoveredModel } from "../../contracts/adminProviders";
-import { IMAGE_PARAMETER_NAMES, normalizeImageModelConfiguration, type ImageParameterDefinitions } from "../../contracts/imageGeneration";
+import {
+  IMAGE_PARAMETER_NAMES, normalizeImageModelConfiguration, storableImageParameterDefinitions, type ImageParameterDefinitions
+} from "../../contracts/imageGeneration";
 import { createProviderSafeFetch } from "./providerSafeFetch";
 import { resolveProviderCredentialSource, type ProviderCredentialSource } from "./providerCredentialSource";
 import { readBoundedResponseText, withTimeoutSignal } from "./network";
@@ -24,7 +26,7 @@ export function imageParametersFromCatalog(value: unknown): ImageParameterDefini
       Object.assign(parameters, normalizeImageModelConfiguration({ profile: "openrouter", parameters: { [name]: definition } }).parameters);
     } catch { /* A malformed optional hint cannot confer a capability. */ }
   }
-  return parameters;
+  return storableImageParameterDefinitions(parameters);
 }
 
 export function imageModelsFromCatalog(value: unknown, family: string): AdminImageDiscoveredModel[] {

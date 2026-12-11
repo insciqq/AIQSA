@@ -432,6 +432,32 @@ describe("admin provider credential tester", () => {
     expect(JSON.stringify(result)).not.toContain("must-not-enter-the-result");
   });
 
+  it("leaves out the persistent level, which is no reasoning effort, from a Codex LB listing", async () => {
+    const level = (effort: string) => ({ description: "synthetic", effort });
+    const tester = createAdminProviderCredentialTester({
+      network: {
+        dispatch: async () => Response.json({
+          data: [{
+            id: "gpt-6.3-astra",
+            metadata: {
+              default_reasoning_level: "medium",
+              supported_reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra", "persistent"].map(level)
+            },
+            supports_reasoning: true
+          }]
+        }),
+        lookupHostname: publicLookup
+      }
+    });
+
+    const result = await tester.test(input("openai_compatible"));
+
+    expect(result.models?.[0]?.capabilities).toMatchObject({
+      defaultReasoningEffort: "medium",
+      reasoningEfforts: ["low", "medium", "high", "xhigh", "max", "ultra"]
+    });
+  });
+
   it.each([
     { data: {} },
     { data: [null] },

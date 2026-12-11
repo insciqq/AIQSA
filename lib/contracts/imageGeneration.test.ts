@@ -25,8 +25,15 @@ describe("image model controls", () => {
     }
     expect(normalizeImageGenerationParameters({ image_size: "4K", thinking_level: "medium" }, image, "gemini-nano-banana-2.1"))
       .toEqual({ image_size: "4K", thinking_level: "medium" });
-    // Nano Banana 3 takes 2.1's controls; its 8K frames exceed the stored-image pixel bound, so 8K is not offered.
-    expect(imageParameterDefinitions(image, "gemini-nano-banana-3")).toEqual(imageParameterDefinitions(image, "gemini-nano-banana-2.1"));
+    // Nano Banana 3 takes 2.1's controls and the four extreme aspect ratios; its 8K frames exceed the stored-image
+    // pixel bound, so 8K is not offered.
+    const { aspect_ratio: ratios3, ...controls3 } = imageParameterDefinitions(image, "gemini-nano-banana-3");
+    const { aspect_ratio: ratios21, ...controls21 } = imageParameterDefinitions(image, "gemini-nano-banana-2.1");
+    expect(controls3).toEqual(controls21);
+    expect(ratios3).toEqual({ type: "enum", values: [...(ratios21 as { values: string[] }).values, "1:4", "4:1", "1:8", "8:1"] });
+    expect(normalizeImageGenerationParameters({ aspect_ratio: "1:8", image_size: "4K" }, image, "gemini-nano-banana-3"))
+      .toEqual({ aspect_ratio: "1:8", image_size: "4K" });
+    expect(() => normalizeImageGenerationParameters({ aspect_ratio: "1:8" }, image, "gemini-nano-banana-2.1")).toThrow("image_parameters_invalid");
     expect(normalizeImageGenerationParameters({ aspect_ratio: "21:9", image_size: "4K", thinking_level: "high" }, image, "gemini-nano-banana-3"))
       .toEqual({ aspect_ratio: "21:9", image_size: "4K", thinking_level: "high" });
     expect(() => normalizeImageGenerationParameters({ image_size: "8K" }, image, "gemini-nano-banana-3")).toThrow("image_parameters_invalid");
@@ -35,6 +42,23 @@ describe("image model controls", () => {
       .toThrow("image_parameters_invalid");
     expect(imageParameterDefinitions(image, "gemini-2.5-flash-image")).not.toHaveProperty("image_size");
     expect(imageParameterDefinitions(image, "gemini-2.5-flash-image")).not.toHaveProperty("thinking_level");
+  });
+
+  it("never offers a routed output size past 4K, which the stored-image pixel bound would refuse after payment", () => {
+    // OpenRouter lists 1K..8K for Nano Banana 3 (2026-12-11); its 8K frames are 8192x8192 at 1:1.
+    const image = { profile: "openrouter" as const, parameters: {
+      resolution: { type: "enum" as const, values: ["1K", "2K", "4K", "8K"] },
+      aspect_ratio: { type: "enum" as const, values: ["1:1", "16:9"] }
+    } };
+    expect(imageParameterDefinitions(image, "google/gemini-nano-banana-3")).toEqual({
+      resolution: { type: "enum", values: ["1K", "2K", "4K"] }, aspect_ratio: { type: "enum", values: ["1:1", "16:9"] }
+    });
+    expect(() => normalizeImageGenerationParameters({ resolution: "8K" }, image, "google/gemini-nano-banana-3")).toThrow("image_parameters_invalid");
+    expect(normalizeImageGenerationParameters({ resolution: "4K", aspect_ratio: "16:9" }, image, "google/gemini-nano-banana-3"))
+      .toEqual({ resolution: "4K", aspect_ratio: "16:9" });
+    // A size control left with nothing storable is dropped rather than offered empty.
+    expect(imageParameterDefinitions({ profile: "openrouter", parameters: { image_size: { type: "enum", values: ["8K", "16K"] } } }, "x"))
+      .toEqual({});
   });
 
   it("keeps gateway restrictions and native model capabilities distinct", () => {
