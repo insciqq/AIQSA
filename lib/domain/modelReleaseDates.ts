@@ -2,11 +2,13 @@
 // same model (https://openrouter.ai/api/v1/models), checked 2026-10-15, for Gemini 4
 // Carbon, Hydrogen and Nano Banana 2.1 on 2026-11-13 and for GPT-6.2 Astra and Sol,
 // Claude Fable 5.2 and Gemini 4 Neon on 2026-11-19 and for GPT-6.1 Terra and the GPT
-// Image models (OpenRouter's image listing; 2.5 by its 20260908 snapshot) on 2026-11-25.
+// Image models (OpenRouter's image listing; 2.5 by its 20260908 snapshot) on 2026-11-25 and for
+// GPT-6.3 Astra and Nano Banana 3 on 2026-12-11.
 // They only order the administrator's model list; nothing else reads them. Templates
 // without a published date (embeddings, rerankers, Jev, fake) stay absent and sort by
 // when the row was added.
 const openai: Record<string, string> = {
+  "gpt-6.3-astra": "2026-12-11",
   "gpt-6.2-astra": "2026-11-17",
   "gpt-6.2-sol": "2026-11-17",
   "gpt-6.1-terra": "2026-10-26",
@@ -44,6 +46,7 @@ const gemini: Record<string, string> = {
   "gemini-3.5-flash-lite": "2026-07-21",
   "gemini-3.5-flash": "2026-05-19",
   "gemini-3.1-pro-preview": "2026-02-19",
+  "gemini-nano-banana-3": "2026-12-08",
   "gemini-nano-banana-2.1": "2026-10-06",
   "gemini-3.1-flash-image": "2026-06-18",
   "gemini-3.1-flash-lite-image": "2026-06-30",
@@ -58,6 +61,7 @@ const deepseek: Record<string, string> = {
   "deepseek-v4-flash-vision-exp": "2026-08-21"
 };
 const openrouter: Record<string, string> = {
+  "openai/gpt-6.3-astra": "2026-12-11",
   "google/gemini-4-neon": "2026-11-18",
   "openai/gpt-6.2-astra": "2026-11-17",
   "openai/gpt-6.2-sol": "2026-11-17",
@@ -85,6 +89,7 @@ const openrouter: Record<string, string> = {
   "deepseek/deepseek-v4.1-flash-1017": "2026-10-17",
   "deepseek/deepseek-v4.1-flash": "2026-09-10",
   "deepseek/deepseek-v4-pro-0813": "2026-08-12",
+  "google/gemini-nano-banana-3": "2026-12-08",
   "google/gemini-nano-banana-2.1": "2026-10-06",
   "google/gemini-3.1-flash-image": "2026-06-18",
   "google/gemini-3.1-flash-lite-image": "2026-06-30",

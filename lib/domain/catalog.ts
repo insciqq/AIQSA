@@ -141,9 +141,9 @@ const geminiInteractionsParams = defaultGeminiInteractionsParams();
 const openRouterParams = defaultOpenRouterParams();
 
 // The API rejects reasoning effort `none` on these models
-// (https://developers.openai.com/api/docs/models, GPT-6.2 checked 2026-11-19). GPT-6.1 Terra
+// (https://developers.openai.com/api/docs/models, GPT-6.2 checked 2026-11-19, GPT-6.3 Astra 2026-12-11). GPT-6.1 Terra
 // accepts none through max (https://developers.openai.com/api/docs/models/gpt-6.1-terra, checked 2026-11-25).
-const openAIReasoningRequiredModels = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol"]);
+const openAIReasoningRequiredModels = new Set(["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.3-astra"]);
 
 function openAIReasoningModel(modelId: string, displayName: string): ProviderModelTemplate {
   return {
@@ -494,6 +494,7 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
       }
     })
   },
+  openAIReasoningModel("gpt-6.3-astra", "GPT-6.3 Astra"),
   openAIReasoningModel("gpt-6.2-astra", "GPT-6.2 Astra"),
   openAIReasoningModel("gpt-6.2-sol", "GPT-6.2 Sol"),
   openAIReasoningModel("gpt-6-astra", "GPT-6 Astra"),
@@ -657,6 +658,7 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
     geminiModel({ displayName: "Gemini 4 Hydrogen", effort: "medium", modelId: "gemini-4-hydrogen" }),
     "google/gemini-4-hydrogen"
   ),
+  openRouterModel(openAIReasoningModel("gpt-6.3-astra", "GPT-6.3 Astra"), "openai/gpt-6.3-astra", { temperature: false }),
   openRouterModel(openAIReasoningModel("gpt-6.2-astra", "GPT-6.2 Astra"), "openai/gpt-6.2-astra", { temperature: false }),
   openRouterModel(openAIReasoningModel("gpt-6.2-sol", "GPT-6.2 Sol"), "openai/gpt-6.2-sol", { temperature: false }),
   openRouterModel(openAIReasoningModel("gpt-6-astra", "GPT-6 Astra"), "openai/gpt-6-astra"),

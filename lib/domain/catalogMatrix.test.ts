@@ -253,7 +253,7 @@ describe("catalog capability matrix", () => {
       supportsReasoningMode: true,
       supportsStreaming: true
     };
-    for (const upstreamModelId of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol"]) {
+    for (const upstreamModelId of ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6-astra", "gpt-6-sol"]) {
       const controls = resolveProviderModelParameterControls({ ...codexLb, upstreamModelId });
       expect(controls.reasoningEffort.supported).toBe(true);
       expect(controls.reasoningMode).toBeUndefined();
@@ -329,7 +329,8 @@ describe("catalog capability matrix", () => {
   });
 
   it.each(["openai/gpt-6-sol", "openai/gpt-6-sol-pro", "openai/gpt-6-luna", "openai/gpt-6-luna-pro",
-    "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-pro", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol"])(
+    "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-pro", "openai/gpt-6.1-terra", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol",
+    "openai/gpt-6.3-astra"])(
     "keeps %s on the OpenRouter contract without unsupported temperature or native modes", (modelId) => {
       const model = defaultProviderModels.find((entry) => entry.modelId === modelId)!;
       const catalog = buildCatalogModel(model, noSearch);
@@ -347,7 +348,7 @@ describe("catalog capability matrix", () => {
   );
 
   it.each(["gpt-6.1-sol", "openai/gpt-6.1-sol", "openai/gpt-6.1-sol-pro",
-    "gpt-6.2-astra", "gpt-6.2-sol", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol"])(
+    "gpt-6.2-astra", "gpt-6.2-sol", "openai/gpt-6.2-astra", "openai/gpt-6.2-sol", "gpt-6.3-astra", "openai/gpt-6.3-astra"])(
     "offers only the reasoning efforts the API accepts, never none, for %s", (modelId) => {
       const model = defaultProviderModels.find((entry) => entry.modelId === modelId)!;
       expect(model.parameterControls.reasoningEffort).toEqual({

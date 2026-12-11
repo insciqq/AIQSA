@@ -73,8 +73,10 @@ export function normalizeImageModelConfiguration(value: unknown): ImageModelConf
 export function imageParameterDefinitions(image: ImageModelConfiguration, modelId: string): ImageParameterDefinitions {
   if (image.profile === "openrouter") return image.parameters ?? {};
   if (image.profile === "gemini") {
-    // https://ai.google.dev/gemini-api/docs/image-generation (Nano Banana 2.1 checked 2026-11-13)
-    const nanoBanana = modelId.startsWith("gemini-nano-banana-2.1");
+    // https://ai.google.dev/gemini-api/docs/image-generation (Nano Banana 2.1 checked 2026-11-13, 3 on
+    // 2026-12-11). Nano Banana 3 also renders 8K, which is not offered: its frames (8192x8192 at 1:1)
+    // exceed IMAGE_MAX_PIXELS, so every such answer would be refused as too large.
+    const nanoBanana = modelId.startsWith("gemini-nano-banana-2.1") || modelId.startsWith("gemini-nano-banana-3");
     const modern = modelId.startsWith("gemini-3") || nanoBanana;
     const flashLite = modelId.startsWith("gemini-3.1-flash-lite-image");
     return {

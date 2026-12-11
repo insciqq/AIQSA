@@ -160,7 +160,7 @@ describe("image adapters", () => {
     expect(Buffer.from(await (form.get("image[]") as Blob).arrayBuffer())).toEqual(png);
     expect(init!.headers).not.toHaveProperty("content-type");
   });
-  it.each(["gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-2.5-flash-image"])(
+  it.each(["gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-2.5-flash-image"])(
     "sends %s controls and omits thought images from the output", async (upstreamModelId) => {
     const fetchFn = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ status: "completed", steps: [
       { type: "thought", content: [{ type: "image", data: "private-draft" }] },

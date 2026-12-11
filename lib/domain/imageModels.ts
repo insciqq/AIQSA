@@ -28,6 +28,7 @@ export function initialImageModels(family: string): readonly { id: string; name:
     { id: "gpt-image-2", name: "GPT Image 2", profile: "openai" }
   ];
   if (family === "gemini") return [
+    { id: "gemini-nano-banana-3", name: "Gemini Nano Banana 3", profile: "gemini" },
     { id: "gemini-nano-banana-2.1", name: "Gemini Nano Banana 2.1", profile: "gemini" },
     { id: "gemini-3.1-flash-image", name: "Gemini 3.1 Flash Image", profile: "gemini" },
     { id: "gemini-3.1-flash-lite-image", name: "Gemini 3.1 Flash Lite Image", profile: "gemini" },
@@ -35,6 +36,7 @@ export function initialImageModels(family: string): readonly { id: string; name:
     { id: "gemini-2.5-flash-image", name: "Gemini 2.5 Flash Image", profile: "gemini" }
   ];
   if (family === "openrouter") return [
+    { id: "google/gemini-nano-banana-3", name: "Gemini Nano Banana 3", profile: "openrouter" },
     { id: "google/gemini-nano-banana-2.1", name: "Gemini Nano Banana 2.1", profile: "openrouter" },
     { id: "google/gemini-3.1-flash-image", name: "Gemini 3.1 Flash Image", profile: "openrouter" },
     { id: "google/gemini-3.1-flash-lite-image", name: "Gemini 3.1 Flash Lite Image", profile: "openrouter" },

@@ -1,9 +1,10 @@
 /**
  * Opt-in, paid, bounded checks of the latest model refresh (Quick Setup policy
- * v14, November 2026) on a DISPOSABLE stand: Quick Setup turns on GPT-6.2 Sol
- * and Astra, GPT-6.1 Terra natively and through OpenRouter, the GPT Image 2.6
- * models and Gemini 4 Neon with the current defaults, never the legacy models,
- * and each new answer model answers through its real adapter. Never a default lane: it
+ * v16, December 2026) on a DISPOSABLE stand: Quick Setup turns on GPT-6.3 Astra,
+ * GPT-6.2 Sol and Astra, GPT-6.1 Terra natively and through OpenRouter, the GPT
+ * Image 2.6 models, Nano Banana 3 natively and through OpenRouter and Gemini 4
+ * Neon with the current defaults, never the legacy models, and each new answer
+ * model answers through its real adapter. Never a default lane: it
  * runs only with AIQSA_FEATURES_PAID_E2E=DISPOSABLE; each case also needs its
  * key (OPENAI_API_KEY, CODEX_LB_API_KEY + CODEX_LB_BASE_URL, GEMINI_API_KEY,
  * OPENROUTER_API_KEY) and is skipped without it.
@@ -122,12 +123,12 @@ async function report(testInfo: TestInfo, name: string, summary: Record<string, 
 
 const OPENAI_LEGACY = ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"];
 const GEMINI_LEGACY = ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"];
-const OPENROUTER_NEW = ["openai/gpt-6.1-terra"];
+const OPENROUTER_NEW = ["openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "google/gemini-nano-banana-3"];
 const OPENAI_NEW_IMAGES = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"];
 
 test.beforeEach(async ({ request }) => { await authenticateWithLocalToken(request); });
 
-test("OpenAI Quick Setup chooses GPT-6.2 Sol, turns on GPT-6.2 Astra, GPT-6.1 Terra and GPT Image 2.6 and no legacy model, and each answers", async ({ request }, testInfo) => {
+test("OpenAI Quick Setup chooses GPT-6.2 Sol, turns on GPT-6.3 Astra, GPT-6.2 Astra, GPT-6.1 Terra and GPT Image 2.6 and no legacy model, and each answers", async ({ request }, testInfo) => {
   const secret = paidEnv("OPENAI_API_KEY");
   test.skip(!secret, "paid: OPENAI_API_KEY is not set");
   test.setTimeout(1_800_000);
@@ -136,18 +137,23 @@ test("OpenAI Quick Setup chooses GPT-6.2 Sol, turns on GPT-6.2 Astra, GPT-6.1 Te
     const { candidateNames, connection, result } = await quickSetup(request, "openai", secret!);
     const models = upstreamIds(connection);
     Object.assign(summary, { outcome: result.outcome, chosen: result.model?.displayName, candidateNames, models,
+      astra63Check: checkStatus(connection, "gpt-6.3-astra"),
       sol62Check: checkStatus(connection, "gpt-6.2-sol"), astra62Check: checkStatus(connection, "gpt-6.2-astra"),
       terra61Check: checkStatus(connection, "gpt-6.1-terra"),
       imageChecks: Object.fromEntries(OPENAI_NEW_IMAGES.map((id) => [id, checkStatus(connection, id)])) });
     expect(candidateNames).not.toContain("GPT-5.6 Terra");
     expect(candidateNames).toContain("GPT-6.1 Terra");
+    expect(candidateNames).toContain("GPT-6.3 Astra");
     expect(result.model?.displayName).toBe("GPT-6.2 Sol");
-    expect(models).toEqual(expect.arrayContaining(["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", ...OPENAI_NEW_IMAGES]));
+    expect(models).toEqual(expect.arrayContaining(["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", ...OPENAI_NEW_IMAGES]));
     expect(models.filter((id) => OPENAI_LEGACY.includes(id))).toEqual([]);
-    for (const id of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", ...OPENAI_NEW_IMAGES]) expect(checkStatus(connection, id), id).toBe("available");
+    for (const id of ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", ...OPENAI_NEW_IMAGES]) {
+      expect(checkStatus(connection, id), id).toBe("available");
+    }
     // Each turn is independent, so one model's failure still shows the other's.
     const failures: unknown[] = [];
-    for (const [upstream, key] of [["gpt-6.2-sol", "sol62Turn"], ["gpt-6.2-astra", "astra62Turn"], ["gpt-6.1-terra", "terra61Turn"]] as const) {
+    for (const [upstream, key] of [["gpt-6.3-astra", "astra63Turn"], ["gpt-6.2-sol", "sol62Turn"], ["gpt-6.2-astra", "astra62Turn"],
+      ["gpt-6.1-terra", "terra61Turn"]] as const) {
       await answerTurn(request, await answerModel(request, connection, upstream), summary, key).catch((error: unknown) => { failures.push(error); });
     }
     if (failures.length) throw failures[0];
@@ -156,12 +162,12 @@ test("OpenAI Quick Setup chooses GPT-6.2 Sol, turns on GPT-6.2 Astra, GPT-6.1 Te
   }
 });
 
-test("codex-lb serves GPT-6.2 Sol and Astra and GPT-6.1 Terra through custom setup", async ({ request }, testInfo) => {
+test("codex-lb serves GPT-6.3 Astra, GPT-6.2 Sol and Astra and GPT-6.1 Terra through custom setup", async ({ request }, testInfo) => {
   test.skip(!paidEnv("CODEX_LB_API_KEY") || !paidEnv("CODEX_LB_BASE_URL"), "paid: CODEX_LB_API_KEY and CODEX_LB_BASE_URL are not set");
   test.setTimeout(1_200_000);
   const summary: Record<string, unknown> = {};
   try {
-    for (const upstream of ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]) {
+    for (const upstream of ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"]) {
       const model = await setupCodexLbAnswerModel(request, { label: "Model refresh codex-lb", nativeSearch: false, preferredModel: upstream });
       summary[`${upstream}Model`] = model.upstreamModelId;
       expect(model.upstreamModelId).toBe(upstream);
@@ -172,7 +178,7 @@ test("codex-lb serves GPT-6.2 Sol and Astra and GPT-6.1 Terra through custom set
   }
 });
 
-test("Gemini Quick Setup keeps 3.8 Flash as the default, turns on Google Search, checks Gemini 4 Neon, and Neon answers", async ({ request }, testInfo) => {
+test("Gemini Quick Setup keeps 3.8 Flash as the default, turns on Google Search, checks Gemini 4 Neon and Nano Banana 3, and Neon answers", async ({ request }, testInfo) => {
   const secret = paidEnv("GEMINI_API_KEY");
   test.skip(!secret, "paid: GEMINI_API_KEY is not set");
   test.setTimeout(1_800_000);
@@ -181,11 +187,13 @@ test("Gemini Quick Setup keeps 3.8 Flash as the default, turns on Google Search,
     const { candidateNames, connection, result } = await quickSetup(request, "gemini", secret!);
     const models = upstreamIds(connection);
     Object.assign(summary, { outcome: result.outcome, chosen: result.model?.displayName, candidateNames, models,
-      neonCheck: checkStatus(connection, "gemini-4-neon"), ...await setupDiagnostics(request, connection, result) });
+      neonCheck: checkStatus(connection, "gemini-4-neon"), nanoBanana3Check: checkStatus(connection, "gemini-nano-banana-3"),
+      ...await setupDiagnostics(request, connection, result) });
     expect(result.model?.displayName).toBe("Gemini 3.8 Flash");
     expect(models).toContain("gemini-4-neon");
     expect(models.filter((id) => GEMINI_LEGACY.includes(id))).toEqual([]);
     expect(checkStatus(connection, "gemini-4-neon")).toBe("available");
+    expect(checkStatus(connection, "gemini-nano-banana-3")).toBe("available");
     expect(summary.bootstrapSearch, "Quick Setup turns on the connection's Google Search").toBe("ready");
     await answerTurn(request, await answerModel(request, connection, "gemini-4-neon"), summary, "neonTurn");
   } finally {
@@ -238,7 +246,8 @@ test("OpenRouter Quick Setup chooses Claude Opus 5.5, checks the new models, dro
     expect(checks).toEqual(Object.fromEntries(OPENROUTER_NEW.map((id) => [id, "available"])));
     // Each turn is independent; Opus 5.5 predates this change and separates a new-template defect from a route one.
     const failures: unknown[] = [];
-    for (const [upstream, key] of [["openai/gpt-6.1-terra", "terra61Turn"], ["anthropic/claude-opus-5.5", "opus55Turn"]] as const) {
+    for (const [upstream, key] of [["openai/gpt-6.3-astra", "astra63Turn"], ["openai/gpt-6.1-terra", "terra61Turn"],
+      ["anthropic/claude-opus-5.5", "opus55Turn"]] as const) {
       await answerTurn(request, await answerModel(request, connection, upstream), summary, key).catch((error: unknown) => { failures.push(error); });
     }
     if (failures.length) throw failures[0];

@@ -25,6 +25,12 @@ describe("image model controls", () => {
     }
     expect(normalizeImageGenerationParameters({ image_size: "4K", thinking_level: "medium" }, image, "gemini-nano-banana-2.1"))
       .toEqual({ image_size: "4K", thinking_level: "medium" });
+    // Nano Banana 3 takes 2.1's controls; its 8K frames exceed the stored-image pixel bound, so 8K is not offered.
+    expect(imageParameterDefinitions(image, "gemini-nano-banana-3")).toEqual(imageParameterDefinitions(image, "gemini-nano-banana-2.1"));
+    expect(normalizeImageGenerationParameters({ aspect_ratio: "21:9", image_size: "4K", thinking_level: "high" }, image, "gemini-nano-banana-3"))
+      .toEqual({ aspect_ratio: "21:9", image_size: "4K", thinking_level: "high" });
+    expect(() => normalizeImageGenerationParameters({ image_size: "8K" }, image, "gemini-nano-banana-3")).toThrow("image_parameters_invalid");
+    expect(() => normalizeImageGenerationParameters({ thinking_level: "low" }, image, "gemini-nano-banana-3")).toThrow("image_parameters_invalid");
     expect(() => normalizeImageGenerationParameters({ thinking_level: "medium" }, image, "gemini-3.1-flash-image"))
       .toThrow("image_parameters_invalid");
     expect(imageParameterDefinitions(image, "gemini-2.5-flash-image")).not.toHaveProperty("image_size");

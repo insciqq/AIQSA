@@ -11,7 +11,7 @@ import {
 
 describe("provider Quick setup policy", () => {
   it("keeps the current-model candidates, defaults, and recommendations explicit", () => {
-    expect(ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION).toBe(15);
+    expect(ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION).toBe(16);
     expect(adminProviderQuickSetupPolicy("openai").connection.configuration.responseTimeoutMs)
       .toBe(300_000);
     const definitions = (provider: Parameters<typeof adminProviderQuickSetupPolicy>[0]) =>
@@ -23,6 +23,7 @@ describe("provider Quick setup policy", () => {
       }));
     expect(definitions("openai")).toEqual([
       { id: "p13-o9", recommended: true, templateKey: "openai:gpt-6.2-sol" },
+      { id: "p16-o12", recommended: false, templateKey: "openai:gpt-6.3-astra" },
       { id: "p13-o10", recommended: false, templateKey: "openai:gpt-6.2-astra" },
       { id: "p10-o8", recommended: false, templateKey: "openai:gpt-6.1-sol" },
       { id: "p14-o11", recommended: false, templateKey: "openai:gpt-6.1-terra" },
@@ -60,6 +61,7 @@ describe("provider Quick setup policy", () => {
       { id: "p10-r12", recommended: false, templateKey: "openrouter:anthropic/claude-sonnet-5.5" },
       { id: "p10-r13", recommended: false, templateKey: "openrouter:anthropic/claude-haiku-5.5" },
       { id: "p13-r20", recommended: false, templateKey: "openrouter:openai/gpt-6.2-sol" },
+      { id: "p16-r25", recommended: false, templateKey: "openrouter:openai/gpt-6.3-astra" },
       { id: "p13-r21", recommended: false, templateKey: "openrouter:openai/gpt-6.2-astra" },
       { id: "p10-r14", recommended: false, templateKey: "openrouter:openai/gpt-6.1-sol" },
       { id: "p10-r15", recommended: false, templateKey: "openrouter:openai/gpt-6.1-sol-pro" },
@@ -111,8 +113,8 @@ describe("provider Quick setup policy", () => {
   it("ignores remote ordering and picks the code-owned recommendation", () => {
     const policy = adminProviderQuickSetupPolicy("openai");
     for (const modelIds of [
-      ["gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"],
-      ["gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6.1-sol"]
+      ["gpt-6-sol", "gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.3-astra"],
+      ["gpt-6.3-astra", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6-sol", "gpt-6.1-sol"]
     ]) {
       const decision = decideAdminProviderQuickSetupModel({ modelIds, policy });
       expect(decision.kind).toBe("selected");
@@ -123,7 +125,7 @@ describe("provider Quick setup policy", () => {
       .toMatchObject({ candidate: { candidateId: "p10-o8" }, kind: "selected" });
     // GPT-6.1 Terra is offered, never recommended, and an administrator may still pick it.
     expect(decideAdminProviderQuickSetupModel({ modelIds: ["gpt-6.2-sol", "gpt-6.1-terra"], policy,
-      selectedModel: { candidateId: "p14-o11", policyVersion: 15 } }))
+      selectedModel: { candidateId: "p14-o11", policyVersion: 16 } }))
       .toMatchObject({ candidate: { candidateId: "p14-o11", configuration: { upstreamModelId: "gpt-6.1-terra" } }, kind: "selected" });
     expect(decideAdminProviderQuickSetupModel({ modelIds: ["openai/gpt-6.1-terra", "anthropic/claude-opus-5.5"],
       policy: adminProviderQuickSetupPolicy("openrouter") })).toMatchObject({ candidate: { candidateId: "p9-r7" }, kind: "selected" });
@@ -149,7 +151,7 @@ describe("provider Quick setup policy", () => {
       modelIds: ["gpt-5.6-terra", "gpt-6-sol"], policy: openai
     })).toMatchObject({ candidate: { candidateId: "p9-o6" }, kind: "selected" });
     expect(decideAdminProviderQuickSetupModel({
-      modelIds: ["gpt-5.6-terra"], policy: openai, selectedModel: { candidateId: "p2-o1", policyVersion: 15 }
+      modelIds: ["gpt-5.6-terra"], policy: openai, selectedModel: { candidateId: "p2-o1", policyVersion: 16 }
     })).toEqual({ kind: "selection_invalid" });
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["anthropic/claude-opus-5", "google/gemini-3.8-flash"], policy: adminProviderQuickSetupPolicy("openrouter")
@@ -161,9 +163,9 @@ describe("provider Quick setup policy", () => {
     expect(decideAdminProviderQuickSetupModel({ modelIds: bothFlashes, policy: openrouter }))
       .toMatchObject({ candidate: { candidateId: "p11-r17", configuration: { upstreamModelId: "deepseek/deepseek-v4.1-flash-1017" } }, kind: "selected" });
     expect(decideAdminProviderQuickSetupModel({ modelIds: bothFlashes, policy: openrouter,
-      selectedModel: { candidateId: "p11-r17", policyVersion: 15 } })).toMatchObject({ candidate: { candidateId: "p11-r17" }, kind: "selected" });
+      selectedModel: { candidateId: "p11-r17", policyVersion: 16 } })).toMatchObject({ candidate: { candidateId: "p11-r17" }, kind: "selected" });
     expect(decideAdminProviderQuickSetupModel({ modelIds: bothFlashes, policy: openrouter,
-      selectedModel: { candidateId: "p8-r6", policyVersion: 15 } })).toEqual({ kind: "selection_invalid" });
+      selectedModel: { candidateId: "p8-r6", policyVersion: 16 } })).toEqual({ kind: "selection_invalid" });
   });
 
   it("requires an exact policy-owned selected candidate observed by the repeated check", () => {
@@ -171,12 +173,12 @@ describe("provider Quick setup policy", () => {
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["google/gemini-3.8-flash"],
       policy,
-      selectedModel: { candidateId: "p1-r2", policyVersion: 15 }
+      selectedModel: { candidateId: "p1-r2", policyVersion: 16 }
     }).kind).toBe("selected");
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["other"],
       policy,
-      selectedModel: { candidateId: "p1-r2", policyVersion: 15 }
+      selectedModel: { candidateId: "p1-r2", policyVersion: 16 }
     })).toEqual({ kind: "selection_invalid" });
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["openai/gpt-6-sol"],

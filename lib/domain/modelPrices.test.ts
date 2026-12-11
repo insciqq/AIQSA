@@ -59,6 +59,20 @@ describe("catalog token tariffs", () => {
     expect(tariff("openrouter:google/gemini-4-neon")).toEqual([3, 0.15, null, 15, null]);
   });
 
+  it("prices GPT-6.3 Astra directly and through OpenRouter at its short-context card, and leaves Nano Banana 3 unpriced", () => {
+    const tariff = (key: string) => {
+      const { inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion,
+        cacheWriteInputTokenPriceUsdPerMillion, outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand } = catalogModelTokenPricing(key);
+      return [inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion, cacheWriteInputTokenPriceUsdPerMillion,
+        outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand];
+    };
+    expect(tariff("openai:gpt-6.3-astra")).toEqual([8, 0.4, 10, 40, 10]);
+    expect(tariff("openrouter:openai/gpt-6.3-astra")).toEqual([8, 0.4, 10, 40, null]);
+    for (const key of ["gemini:gemini-nano-banana-3", "openrouter:google/gemini-nano-banana-3"]) {
+      expect(tariff(key), key).toEqual([null, null, null, null, null]);
+    }
+  });
+
   it("prices GPT-6.1 Terra directly and through OpenRouter, and leaves the image models unpriced", () => {
     const tariff = (key: string) => {
       const { inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion,

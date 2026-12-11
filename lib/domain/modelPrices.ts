@@ -2,7 +2,8 @@ import type { AdminProviderModelClass } from "../contracts/adminProviders";
 import type { ModelTokenPricing } from "./usage";
 
 // Base token tariffs checked 2026-10-15, GPT-6.2, Claude Fable 5.2 and Gemini 4 Neon on 2026-11-19,
-// GPT-6.1 Terra on 2026-11-25. Image models have no catalog tariff, so their prices stay unknown.
+// GPT-6.1 Terra on 2026-11-25, GPT-6.3 Astra on 2026-12-11. Image models have no catalog tariff,
+// so their prices stay unknown.
 // Runtime never refreshes saved prices.
 // https://developers.openai.com/api/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
@@ -12,6 +13,7 @@ import type { ModelTokenPricing } from "./usage";
 type Tariff = readonly [input: number, read: number | null, write: number | null, output: number | null];
 const openai: Record<string, Tariff> = {
   // Short-context card (input up to 272K tokens); the long-context card is not modeled.
+  "gpt-6.3-astra": [8, 0.4, 10, 40],
   "gpt-6.2-astra": [8, 0.4, 10, 40],
   "gpt-6.2-sol": [2, 0.1, 2.5, 10],
   "gpt-6-astra": [10, 1, 12.5, 50],
@@ -58,6 +60,7 @@ const deepseek: Record<string, Tariff> = {
   "deepseek-v4-pro": [1.32, 0.044, null, 3.96]
 };
 const openrouter: Record<string, Tariff> = {
+  "openai/gpt-6.3-astra": openai["gpt-6.3-astra"],
   "openai/gpt-6.2-astra": openai["gpt-6.2-astra"],
   "openai/gpt-6.2-sol": openai["gpt-6.2-sol"],
   "openai/gpt-6-astra": openai["gpt-6-astra"],

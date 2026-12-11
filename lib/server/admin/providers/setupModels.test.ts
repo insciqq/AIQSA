@@ -6,32 +6,35 @@ import { ADMIN_PROVIDER_QUICK_SETUP_PROVIDERS } from "../../../contracts/adminPr
 import { initialAdminModelPricing } from "./providerModelPricing";
 
 describe("image setup candidates", () => {
-  it("offers the five Gemini image candidates with stable unique identities", () => {
+  it("offers the six Gemini image candidates with stable unique identities", () => {
     const images = providerSetupModels("gemini").filter((model) => model.configuration.modelClass === "image");
     expect(images.map((model) => model.configuration.upstreamModelId)).toEqual([
-      "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image", "gemini-2.5-flash-image"
+      "gemini-nano-banana-3", "gemini-nano-banana-2.1", "gemini-3.1-flash-image", "gemini-3.1-flash-lite-image", "gemini-3-pro-image",
+      "gemini-2.5-flash-image"
     ]);
-    expect(images[0]?.modelId).toBe("00000000-0000-4000-8000-000000001268");
-    expect(images[1]?.modelId).toBe("00000000-0000-4000-8000-000000001233");
-    expect(new Set(images.map((model) => model.modelId)).size).toBe(5);
+    expect(images[0]?.modelId).toBe("00000000-0000-4000-8000-000000001288");
+    expect(images[1]?.modelId).toBe("00000000-0000-4000-8000-000000001268");
+    expect(images[2]?.modelId).toBe("00000000-0000-4000-8000-000000001233");
+    expect(new Set(images.map((model) => model.modelId)).size).toBe(6);
     for (const model of images) expect(model.configuration).toMatchObject({
       adapterKind: "gemini_images_native", answerSelectable: false, image: { profile: "gemini" }
     });
     expect(new Set(Object.values(providerModelTemplateIds)).size).toBe(Object.keys(providerModelTemplateIds).length);
   });
 
-  it("offers nine independent OpenRouter candidates without changing Flash Image identity", () => {
+  it("offers ten independent OpenRouter candidates without changing Flash Image identity", () => {
     const images = providerSetupModels("openrouter").filter((model) => model.configuration.modelClass === "image");
     expect(images.map(({ configuration }) => configuration.upstreamModelId)).toEqual([
-      "google/gemini-nano-banana-2.1", "google/gemini-3.1-flash-image", "google/gemini-3.1-flash-lite-image", "google/gemini-3-pro-image",
-      "google/gemini-2.5-flash-image", "openai/gpt-image-2.6-sunburst", "openai/gpt-image-2.6-flare",
-      "openai/gpt-image-2.5-sunburst", "openai/gpt-image-2.5-flare"
+      "google/gemini-nano-banana-3", "google/gemini-nano-banana-2.1", "google/gemini-3.1-flash-image",
+      "google/gemini-3.1-flash-lite-image", "google/gemini-3-pro-image", "google/gemini-2.5-flash-image",
+      "openai/gpt-image-2.6-sunburst", "openai/gpt-image-2.6-flare", "openai/gpt-image-2.5-sunburst", "openai/gpt-image-2.5-flare"
     ]);
-    expect(images[0]?.modelId).toBe("00000000-0000-4000-8000-000000001269");
-    expect(images[1]?.modelId).toBe("00000000-0000-4000-8000-000000001234");
-    expect(new Set(images.map(({ modelId }) => modelId)).size).toBe(9);
-    expect(images[5]?.modelId).toBe("00000000-0000-4000-8000-000000001284");
-    expect(images[7]?.modelId).toBe("00000000-0000-4000-8000-000000001243");
+    expect(images[0]?.modelId).toBe("00000000-0000-4000-8000-000000001289");
+    expect(images[1]?.modelId).toBe("00000000-0000-4000-8000-000000001269");
+    expect(images[2]?.modelId).toBe("00000000-0000-4000-8000-000000001234");
+    expect(new Set(images.map(({ modelId }) => modelId)).size).toBe(10);
+    expect(images[6]?.modelId).toBe("00000000-0000-4000-8000-000000001284");
+    expect(images[8]?.modelId).toBe("00000000-0000-4000-8000-000000001243");
     for (const model of images) expect(model.configuration).toMatchObject({ adapterKind: "openrouter_images", modelClass: "image",
       answerSelectable: false, image: { profile: "openrouter" }, openRouterRouting: { mode: "automatic", providers: [] } });
   });

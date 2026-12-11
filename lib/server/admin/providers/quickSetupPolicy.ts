@@ -19,7 +19,7 @@ import {
 } from "../../providers/providerConfiguration";
 import { supportsPdfInputAdapter } from "../../providers/pdfInputEvidence";
 
-export const ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION = 15;
+export const ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION = 16;
 
 type QuickSetupCandidateDefinition = Readonly<{
   candidateId: string;
@@ -171,6 +171,11 @@ const candidateDefinitions: Readonly<Record<
       templateKey: "openai:gpt-6.2-sol"
     }),
     Object.freeze({
+      candidateId: "p16-o12",
+      recommended: false,
+      templateKey: "openai:gpt-6.3-astra"
+    }),
+    Object.freeze({
       candidateId: "p13-o10",
       recommended: false,
       templateKey: "openai:gpt-6.2-astra"
@@ -245,6 +250,11 @@ const candidateDefinitions: Readonly<Record<
       candidateId: "p13-r20",
       recommended: false,
       templateKey: "openrouter:openai/gpt-6.2-sol"
+    }),
+    Object.freeze({
+      candidateId: "p16-r25",
+      recommended: false,
+      templateKey: "openrouter:openai/gpt-6.3-astra"
     }),
     Object.freeze({
       candidateId: "p13-r21",
