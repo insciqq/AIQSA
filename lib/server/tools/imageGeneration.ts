@@ -1,4 +1,6 @@
-import { imageParameterDefinitions, IMAGE_MAX_INPUTS, IMAGE_MAX_PROMPT_CHARACTERS, type ConversationImageReference } from "../../contracts/imageGeneration";
+import {
+  imageParameterDefinitions, IMAGE_MAX_INPUTS, IMAGE_MAX_PROMPT_CHARACTERS, storableImageParameterDefinitions, type ConversationImageReference
+} from "../../contracts/imageGeneration";
 import type { ImageModelUnavailableReason } from "../../contracts/imageModels";
 import type { AcceptedImageGenerationPlan } from "../providerRuntime/imageModelRole";
 import type { RunTool } from "./types";
@@ -35,7 +37,9 @@ export const GENERATED_IMAGE_UNSEEN_NOTE =
 export function imageGenerationTool(plan: AcceptedImageGenerationPlan): RunTool {
   const model = plan.snapshot.model;
   if (model.adapterKind === "fake" || !model.image) throw new Error("image_configuration_invalid");
-  const properties = Object.fromEntries(Object.entries(imageParameterDefinitions(model.image, model.upstreamModelId)).map(([key, definition]) => [key,
+  // The model is never offered an output size the product would refuse to store (`storableImageParameterDefinitions`).
+  const definitions = storableImageParameterDefinitions(imageParameterDefinitions(model.image, model.upstreamModelId));
+  const properties = Object.fromEntries(Object.entries(definitions).map(([key, definition]) => [key,
     definition.type === "enum" ? { type: "string", enum: definition.values } : definition.type === "range"
       ? { type: "integer", minimum: definition.min, maximum: definition.max } : { type: "string", description: "auto or widthxheight, e.g. 1536x1024" }
   ]));

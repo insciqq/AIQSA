@@ -57,6 +57,15 @@ describe("Gemini image output admission", () => {
     expect(decodeAcceptedImageGenerationPlan({ ...plan, parameters: { mime_type: "image/png" } })).toBeNull();
   });
 
+  it("never offers the model an output size past 4K, even from a configuration saved with one", () => {
+    const routed = { ...imageModelConfiguration("google/gemini-nano-banana-3", { profile: "openrouter" }),
+      image: { profile: "openrouter" as const, parameters: { resolution: { type: "enum" as const, values: ["1K", "2K", "4K", "8K"] } } } };
+    const tool = imageGenerationTool({ ...plan, snapshot: { ...plan.snapshot, providerFamily: "openrouter", model: routed } });
+    expect(tool.inputSchema).toMatchObject({ properties: { parameters: { properties: {
+      resolution: { enum: ["1K", "2K", "4K"] }
+    } } } });
+  });
+
   it("fails closed on unsupported saved role defaults and permits a corrected setting", async () => {
     const paramsJson = { mime_type: "image/png" };
     const db = database({ policy: { version: 1, imagePublication: published("model", paramsJson) } });

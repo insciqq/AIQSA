@@ -78,6 +78,19 @@ describe("image adapters", () => {
     expect(JSON.parse(String(fetchFn.mock.calls[1]![1]!.body)).input_references).toHaveLength(1);
   });
 
+  it("refuses an output size past 4K saved before discovery stopped offering it, before the paid call", async () => {
+    const fetchFn = vi.fn<typeof fetch>(async () => response());
+    const image = { profile: "openrouter" as const, parameters: { resolution: { type: "enum" as const, values: ["1K", "2K", "4K", "8K"] } } };
+    const saved = { ...model("openrouter"), upstreamModelId: "google/gemini-nano-banana-3", image, defaultParams: { resolution: "8K" } };
+    // The saved configuration still reads as valid, so the administrator can open and change it.
+    expect(normalizeProviderModelConfiguration(saved)).toMatchObject({ defaultParams: { resolution: "8K" } });
+    const adapter = createImageGenerationAdapter({ connection, model: saved, secret: "synthetic", fetchFn });
+    await expect(adapter.generate({ prompt: "A circle" })).rejects.toMatchObject({ message: "image_parameters_invalid" });
+    await expect(adapter.generate({ prompt: "A circle", parameters: { resolution: "4K" } })).resolves.toMatchObject({ width: 32 });
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(fetchFn.mock.calls[0]![1]!.body))).toMatchObject({ resolution: "4K" });
+  });
+
   it("bounds rejected bodies and preserves the HTTP status without replay", async () => {
     const fetchFn = vi.fn<typeof fetch>(async () => new Response("private".repeat(5000), { status: 400 }));
     await expect(createImageGenerationAdapter({ connection, model: model("openrouter"), secret: "synthetic", fetchFn })

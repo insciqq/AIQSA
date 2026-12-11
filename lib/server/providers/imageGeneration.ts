@@ -1,7 +1,7 @@
 import { StaticRasterError, validateStaticRaster, type StaticRasterBound } from "../uploads/staticRaster";
 import {
   IMAGE_MAX_BYTES, IMAGE_MAX_INPUT_BYTES, IMAGE_MAX_INPUTS, IMAGE_MAX_PIXELS, IMAGE_MAX_PROMPT_CHARACTERS,
-  IMAGE_MIME_TYPES, normalizeImageGenerationParameters,
+  IMAGE_MIME_TYPES, normalizeImageGenerationParameters, requestsOversizedImage,
   type GeneratedImageMimeType, type ImageGenerationParameters, type ImageFailureDiagnostic
 } from "../../contracts/imageGeneration";
 import {
@@ -173,6 +173,8 @@ export function createImageGenerationAdapter(input: {
       try {
         parameters = normalizeImageGenerationParameters({ ...model.defaultParams, ...request.parameters }, imageConfiguration, model.upstreamModelId);
       } catch { throw new ImageInputError("image_parameters_invalid"); }
+      // A size past 4K saved before discovery stopped offering it would be paid for and then refused as too large.
+      if (requestsOversizedImage(parameters)) throw new ImageInputError("image_parameters_invalid");
       const gemini = imageConfiguration.profile === "gemini";
       const openrouter = imageConfiguration.profile === "openrouter";
       const headers: Record<string, string> = { accept: "application/json" };

@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { imageParameterDefinitions, normalizeImageGenerationParameters, normalizeImageModelConfiguration } from "./imageGeneration";
+import {
+  imageParameterDefinitions, normalizeImageGenerationParameters, normalizeImageModelConfiguration, requestsOversizedImage, storableImageParameterDefinitions
+} from "./imageGeneration";
 
 describe("image model controls", () => {
   it("keeps Gemini output JPEG-only without narrowing routed model formats", () => {
@@ -44,21 +46,24 @@ describe("image model controls", () => {
     expect(imageParameterDefinitions(image, "gemini-2.5-flash-image")).not.toHaveProperty("thinking_level");
   });
 
-  it("never offers a routed output size past 4K, which the stored-image pixel bound would refuse after payment", () => {
+  it("tells output sizes past 4K, which the stored-image pixel bound would refuse after payment, from storable ones", () => {
     // OpenRouter lists 1K..8K for Nano Banana 3 (2026-12-11); its 8K frames are 8192x8192 at 1:1.
-    const image = { profile: "openrouter" as const, parameters: {
+    const parameters = {
       resolution: { type: "enum" as const, values: ["1K", "2K", "4K", "8K"] },
       aspect_ratio: { type: "enum" as const, values: ["1:1", "16:9"] }
-    } };
-    expect(imageParameterDefinitions(image, "google/gemini-nano-banana-3")).toEqual({
+    };
+    expect(storableImageParameterDefinitions(parameters)).toEqual({
       resolution: { type: "enum", values: ["1K", "2K", "4K"] }, aspect_ratio: { type: "enum", values: ["1:1", "16:9"] }
     });
-    expect(() => normalizeImageGenerationParameters({ resolution: "8K" }, image, "google/gemini-nano-banana-3")).toThrow("image_parameters_invalid");
-    expect(normalizeImageGenerationParameters({ resolution: "4K", aspect_ratio: "16:9" }, image, "google/gemini-nano-banana-3"))
-      .toEqual({ resolution: "4K", aspect_ratio: "16:9" });
     // A size control left with nothing storable is dropped rather than offered empty.
-    expect(imageParameterDefinitions({ profile: "openrouter", parameters: { image_size: { type: "enum", values: ["8K", "16K"] } } }, "x"))
-      .toEqual({});
+    expect(storableImageParameterDefinitions({ image_size: { type: "enum", values: ["8K", "16K"] } })).toEqual({});
+    // A configuration saved with 8K before this release still reads as valid, so an administrator can open and change it.
+    const image = { profile: "openrouter" as const, parameters };
+    expect(normalizeImageGenerationParameters({ resolution: "8K" }, image, "google/gemini-nano-banana-3")).toEqual({ resolution: "8K" });
+    expect(requestsOversizedImage({ resolution: "8K", aspect_ratio: "1:1" })).toBe(true);
+    expect(requestsOversizedImage({ image_size: "16K" })).toBe(true);
+    for (const size of ["1K", "2K", "4K"]) expect(requestsOversizedImage({ resolution: size, image_size: size })).toBe(false);
+    expect(requestsOversizedImage({})).toBe(false);
   });
 
   it("keeps gateway restrictions and native model capabilities distinct", () => {

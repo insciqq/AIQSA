@@ -71,13 +71,16 @@ export function normalizeImageModelConfiguration(value: unknown): ImageModelConf
 }
 
 // Output sizes past 4K exceed IMAGE_MAX_PIXELS (Nano Banana 3's 8K is 8192x8192 at 1:1, checked 2026-12-11), so each
-// such image would be paid for and then refused as too large: a routed model never offers them, whatever its catalog says.
+// such image would be paid for and then refused as too large. Discovery and the model's tool never offer them, and a
+// request naming one is refused before the paid call. Saved configurations that hold one still read as valid, so an
+// administrator can open and change them.
 const OVERSIZED_IMAGE_SIZE = /^(?:[5-9]|[1-9]\d+)K$/iu;
+const IMAGE_SIZE_PARAMETERS = ["resolution", "image_size"] as const;
 
 /** The definitions without output sizes the product would refuse to store; a size control left empty is dropped. */
 export function storableImageParameterDefinitions(parameters: ImageParameterDefinitions): ImageParameterDefinitions {
   const storable = { ...parameters };
-  for (const name of ["resolution", "image_size"] as const) {
+  for (const name of IMAGE_SIZE_PARAMETERS) {
     const definition = storable[name];
     if (definition?.type !== "enum") continue;
     const values = definition.values.filter((value) => !OVERSIZED_IMAGE_SIZE.test(value));
@@ -87,8 +90,13 @@ export function storableImageParameterDefinitions(parameters: ImageParameterDefi
   return storable;
 }
 
+/** True when the parameters ask for an output size past 4K, which the product would refuse to store. */
+export function requestsOversizedImage(parameters: ImageGenerationParameters): boolean {
+  return IMAGE_SIZE_PARAMETERS.some((name) => typeof parameters[name] === "string" && OVERSIZED_IMAGE_SIZE.test(parameters[name]));
+}
+
 export function imageParameterDefinitions(image: ImageModelConfiguration, modelId: string): ImageParameterDefinitions {
-  if (image.profile === "openrouter") return storableImageParameterDefinitions(image.parameters ?? {});
+  if (image.profile === "openrouter") return image.parameters ?? {};
   if (image.profile === "gemini") {
     // https://ai.google.dev/gemini-api/docs/image-generation (Nano Banana 2.1 checked 2026-11-13, 3 on
     // 2026-12-11). Nano Banana 3 also renders 8K, which is not offered: its frames (8192x8192 at 1:1)
