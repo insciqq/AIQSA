@@ -2,7 +2,7 @@ import type { AdminProviderModelClass } from "../contracts/adminProviders";
 import type { ModelTokenPricing } from "./usage";
 
 // Base token tariffs checked 2026-10-15, GPT-6.2, Claude Fable 5.2 and Gemini 4 Neon on 2026-11-19,
-// GPT-6.1 Terra on 2026-11-25, GPT-6.3 Astra on 2026-12-11. Image models have no catalog tariff,
+// GPT-6.1 Terra on 2026-11-25, GPT-6.3 Astra on 2026-12-11, Gemini Helium on 2026-12-18. Image models have no catalog tariff,
 // so their prices stay unknown.
 // Runtime never refreshes saved prices.
 // https://developers.openai.com/api/docs/pricing
@@ -42,7 +42,9 @@ const anthropic: Record<string, Tariff> = {
 const gemini: Record<string, Tariff> = {
   // List prices after the introductory windows (Argon and Carbon from 2026-12-01, 3.6/3.8 Flash
   // from 2027-01-01); estimates overstate the cost until then instead of needing a later migration.
-  // Carbon and Hydrogen checked 2026-11-13, Neon 2026-11-19; Hydrogen and Neon announce no price change.
+  // Carbon and Hydrogen checked 2026-11-13, Neon 2026-11-19, Helium 2026-12-18; Hydrogen, Neon and
+  // Helium announce no price change. Helium keeps Hydrogen's price.
+  "gemini-helium": [1.5, 0.075, null, 7.5],
   "gemini-4-neon": [3, 0.15, null, 15],
   "gemini-4-carbon": [4, 0.2, null, 20],
   "gemini-4-argon": [4, 0.2, null, 20],
@@ -78,6 +80,7 @@ const openrouter: Record<string, Tariff> = {
   "anthropic/claude-haiku-5.5": anthropic["claude-haiku-5-5"],
   "anthropic/claude-opus-5": anthropic["claude-opus-5"],
   "anthropic/claude-opus-4.8": anthropic["claude-opus-4-8"],
+  "google/gemini-helium": gemini["gemini-helium"],
   "google/gemini-4-neon": gemini["gemini-4-neon"],
   "google/gemini-4-carbon": gemini["gemini-4-carbon"],
   "google/gemini-4-argon": gemini["gemini-4-argon"],

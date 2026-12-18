@@ -42,6 +42,17 @@ describe("catalog token tariffs", () => {
     expect(tariff("openrouter:google/gemini-4-hydrogen")).toEqual([1.5, 0.075, null, 7.5, null]);
   });
 
+  it("prices Gemini Helium at Hydrogen's tariff directly and through OpenRouter", () => {
+    const tariff = (key: string) => {
+      const { inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion,
+        cacheWriteInputTokenPriceUsdPerMillion, outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand } = catalogModelTokenPricing(key);
+      return [inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion, cacheWriteInputTokenPriceUsdPerMillion,
+        outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand];
+    };
+    expect(tariff("gemini:gemini-helium")).toEqual([1.5, 0.075, null, 7.5, 14]);
+    expect(tariff("openrouter:google/gemini-helium")).toEqual([1.5, 0.075, null, 7.5, null]);
+  });
+
   it("prices GPT-6.2 Astra and Sol, Claude Fable 5.2 and Gemini 4 Neon directly and through OpenRouter", () => {
     const tariff = (key: string) => {
       const { inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion,

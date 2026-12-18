@@ -19,7 +19,7 @@ import {
 } from "../../providers/providerConfiguration";
 import { supportsPdfInputAdapter } from "../../providers/pdfInputEvidence";
 
-export const ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION = 16;
+export const ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION = 17;
 
 type QuickSetupCandidateDefinition = Readonly<{
   candidateId: string;
@@ -134,6 +134,11 @@ const candidateDefinitions: Readonly<Record<
       candidateId: "p10-g6",
       recommended: false,
       templateKey: "gemini:gemini-4-argon"
+    }),
+    Object.freeze({
+      candidateId: "p17-g10",
+      recommended: false,
+      templateKey: "gemini:gemini-helium"
     }),
     Object.freeze({
       candidateId: "p12-g8",
@@ -290,6 +295,11 @@ const candidateDefinitions: Readonly<Record<
       candidateId: "p10-r16",
       recommended: false,
       templateKey: "openrouter:google/gemini-4-argon"
+    }),
+    Object.freeze({
+      candidateId: "p17-r26",
+      recommended: false,
+      templateKey: "openrouter:google/gemini-helium"
     }),
     Object.freeze({
       candidateId: "p12-r19",

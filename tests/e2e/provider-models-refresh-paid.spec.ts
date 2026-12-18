@@ -1,9 +1,9 @@
 /**
  * Opt-in, paid, bounded checks of the latest model refresh (Quick Setup policy
- * v16, December 2026) on a DISPOSABLE stand: Quick Setup turns on GPT-6.3 Astra,
+ * v17, December 2026) on a DISPOSABLE stand: Quick Setup turns on GPT-6.3 Astra,
  * GPT-6.2 Sol and Astra, GPT-6.1 Terra natively and through OpenRouter, the GPT
- * Image 2.6 models, Nano Banana 3 natively and through OpenRouter and Gemini 4
- * Neon with the current defaults, never the legacy models, and each new answer
+ * Image 2.6 models, Nano Banana 3 and Gemini Helium natively and through
+ * OpenRouter and Gemini 4 Neon with the current defaults, never the legacy models, and each new answer
  * model answers through its real adapter. Never a default lane: it
  * runs only with AIQSA_FEATURES_PAID_E2E=DISPOSABLE; each case also needs its
  * key (OPENAI_API_KEY, CODEX_LB_API_KEY + CODEX_LB_BASE_URL, GEMINI_API_KEY,
@@ -123,7 +123,7 @@ async function report(testInfo: TestInfo, name: string, summary: Record<string, 
 
 const OPENAI_LEGACY = ["gpt-5.5", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna"];
 const GEMINI_LEGACY = ["gemini-3.5-flash", "gemini-3.6-flash", "gemini-3.1-pro-preview"];
-const OPENROUTER_NEW = ["openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "google/gemini-nano-banana-3"];
+const OPENROUTER_NEW = ["openai/gpt-6.3-astra", "openai/gpt-6.1-terra", "google/gemini-nano-banana-3", "google/gemini-helium"];
 const OPENAI_NEW_IMAGES = ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"];
 
 test.beforeEach(async ({ request }) => { await authenticateWithLocalToken(request); });
@@ -178,7 +178,7 @@ test("codex-lb serves GPT-6.3 Astra, GPT-6.2 Sol and Astra and GPT-6.1 Terra thr
   }
 });
 
-test("Gemini Quick Setup keeps 3.8 Flash as the default, turns on Google Search, checks Gemini 4 Neon and Nano Banana 3, and Neon answers", async ({ request }, testInfo) => {
+test("Gemini Quick Setup keeps 3.8 Flash as the default, turns on Google Search, checks Gemini 4 Neon, Gemini Helium and Nano Banana 3, and Neon and Helium answer", async ({ request }, testInfo) => {
   const secret = paidEnv("GEMINI_API_KEY");
   test.skip(!secret, "paid: GEMINI_API_KEY is not set");
   test.setTimeout(1_800_000);
@@ -187,15 +187,18 @@ test("Gemini Quick Setup keeps 3.8 Flash as the default, turns on Google Search,
     const { candidateNames, connection, result } = await quickSetup(request, "gemini", secret!);
     const models = upstreamIds(connection);
     Object.assign(summary, { outcome: result.outcome, chosen: result.model?.displayName, candidateNames, models,
-      neonCheck: checkStatus(connection, "gemini-4-neon"), nanoBanana3Check: checkStatus(connection, "gemini-nano-banana-3"),
+      neonCheck: checkStatus(connection, "gemini-4-neon"), heliumCheck: checkStatus(connection, "gemini-helium"),
+      nanoBanana3Check: checkStatus(connection, "gemini-nano-banana-3"),
       ...await setupDiagnostics(request, connection, result) });
     expect(result.model?.displayName).toBe("Gemini 3.8 Flash");
-    expect(models).toContain("gemini-4-neon");
+    expect(models).toEqual(expect.arrayContaining(["gemini-4-neon", "gemini-helium"]));
     expect(models.filter((id) => GEMINI_LEGACY.includes(id))).toEqual([]);
     expect(checkStatus(connection, "gemini-4-neon")).toBe("available");
+    expect(checkStatus(connection, "gemini-helium")).toBe("available");
     expect(checkStatus(connection, "gemini-nano-banana-3")).toBe("available");
     expect(summary.bootstrapSearch, "Quick Setup turns on the connection's Google Search").toBe("ready");
     await answerTurn(request, await answerModel(request, connection, "gemini-4-neon"), summary, "neonTurn");
+    await answerTurn(request, await answerModel(request, connection, "gemini-helium"), summary, "heliumTurn");
   } finally {
     await report(testInfo, "model_refresh_gemini_paid_summary", summary);
   }
@@ -247,7 +250,7 @@ test("OpenRouter Quick Setup chooses Claude Opus 5.5, checks the new models, dro
     // Each turn is independent; Opus 5.5 predates this change and separates a new-template defect from a route one.
     const failures: unknown[] = [];
     for (const [upstream, key] of [["openai/gpt-6.3-astra", "astra63Turn"], ["openai/gpt-6.1-terra", "terra61Turn"],
-      ["anthropic/claude-opus-5.5", "opus55Turn"]] as const) {
+      ["google/gemini-helium", "heliumTurn"], ["anthropic/claude-opus-5.5", "opus55Turn"]] as const) {
       await answerTurn(request, await answerModel(request, connection, upstream), summary, key).catch((error: unknown) => { failures.push(error); });
     }
     if (failures.length) throw failures[0];

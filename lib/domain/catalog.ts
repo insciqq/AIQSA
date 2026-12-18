@@ -262,9 +262,10 @@ function anthropicClaude5Model(modelId: string, displayName: string): ProviderMo
 }
 
 // Thinking levels each model accepts (https://ai.google.dev/gemini-api/docs/thinking, checked
-// 2026-11-13, Neon 2026-11-19): Gemini rejects `minimal` on Gemini 4 and 3.8 Flash, and only
-// Hydrogen and Neon have `xhigh`.
+// 2026-11-13, Neon 2026-11-19, Helium 2026-12-18): Gemini rejects `minimal` on Gemini 4 and 3.8
+// Flash, and only Hydrogen and Neon have `xhigh`; Helium takes all five levels.
 function geminiThinkingLevels(input: Readonly<{ modelId: string; pro?: boolean }>): string[] {
+  if (input.modelId === "gemini-helium") return ["minimal", "low", "medium", "high", "xhigh"];
   if (input.modelId === "gemini-4-hydrogen" || input.modelId === "gemini-4-neon") return ["low", "medium", "high", "xhigh"];
   return input.pro || ["gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon"].includes(input.modelId)
     ? ["low", "medium", "high"]
@@ -572,6 +573,12 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
     effort: "medium",
     modelId: "gemini-4-argon"
   }),
+  // Google defaults Helium to high thinking; the catalog keeps medium like the Hydrogen it succeeds.
+  geminiModel({
+    displayName: "Gemini Helium",
+    effort: "medium",
+    modelId: "gemini-helium"
+  }),
   // Google defaults Hydrogen to high thinking; the catalog keeps medium like the 3.8 Flash it succeeds.
   geminiModel({
     displayName: "Gemini 4 Hydrogen",
@@ -657,6 +664,10 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
   openRouterModel(
     geminiModel({ displayName: "Gemini 4 Argon", effort: "medium", modelId: "gemini-4-argon" }),
     "google/gemini-4-argon"
+  ),
+  openRouterModel(
+    geminiModel({ displayName: "Gemini Helium", effort: "medium", modelId: "gemini-helium" }),
+    "google/gemini-helium"
   ),
   openRouterModel(
     geminiModel({ displayName: "Gemini 4 Hydrogen", effort: "medium", modelId: "gemini-4-hydrogen" }),

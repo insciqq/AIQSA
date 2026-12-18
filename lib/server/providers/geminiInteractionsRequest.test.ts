@@ -561,6 +561,8 @@ describe("Gemini Interactions thinking level admission", () => {
     ["gemini-3.1-pro-preview", "low"],
     ["gemini-4-carbon", "high"],
     ["gemini-4-hydrogen", "xhigh"],
+    ["gemini-helium", "minimal"],
+    ["gemini-helium", "xhigh"],
     ["gemini-4-neon", "xhigh"],
     ["gemini-4-neon", "medium"]
   ])("sends the supported %s level %s unchanged", (modelId, effort) => {

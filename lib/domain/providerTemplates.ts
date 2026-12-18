@@ -79,6 +79,8 @@ export const providerModelTemplateIds = Object.freeze({
   "openrouter:openai/gpt-6.3-astra": "00000000-0000-4000-8000-000000001287",
   "gemini:gemini-nano-banana-3": "00000000-0000-4000-8000-000000001288",
   "openrouter:google/gemini-nano-banana-3": "00000000-0000-4000-8000-000000001289",
+  "gemini:gemini-helium": "00000000-0000-4000-8000-000000001290",
+  "openrouter:google/gemini-helium": "00000000-0000-4000-8000-000000001291",
   "openrouter:typesafe/jev-1.13": "00000000-0000-4000-8000-000000001245",
   "deepseek:deepseek-flash": "00000000-0000-4000-8000-000000001235",
   "openrouter:deepseek/deepseek-v4.1-flash": "00000000-0000-4000-8000-000000001236",

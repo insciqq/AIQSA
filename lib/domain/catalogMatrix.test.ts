@@ -300,6 +300,7 @@ describe("catalog capability matrix", () => {
       "gemini-4-neon",
       "gemini-4-carbon",
       "gemini-4-argon",
+      "gemini-helium",
       "gemini-4-hydrogen",
       "gemini-3.8-flash",
       "gemini-3.6-flash",
@@ -605,6 +606,19 @@ describe("catalog capability matrix", () => {
       const model = defaultProviderModels.find((entry) => entry.modelId === modelId)!;
       expect(model.parameterControls.reasoningEffort).toEqual({
         defaultValue: "medium", options: ["low", "medium", "high", "xhigh"], supported: true
+      });
+      expect(model.defaultParams.reasoning).toMatchObject({ effort: "medium" });
+      expect(model.parameterControls.maxOutputTokens.maxValue).toBe(65_536);
+      expect(model.contextWindow).toBe(1_000_000);
+    }
+  );
+
+  it.each(["gemini-helium", "google/gemini-helium"])(
+    "offers Gemini Helium all five thinking levels, minimal and xhigh included, and keeps medium by default for %s",
+    (modelId) => {
+      const model = defaultProviderModels.find((entry) => entry.modelId === modelId)!;
+      expect(model.parameterControls.reasoningEffort).toEqual({
+        defaultValue: "medium", options: ["minimal", "low", "medium", "high", "xhigh"], supported: true
       });
       expect(model.defaultParams.reasoning).toMatchObject({ effort: "medium" });
       expect(model.parameterControls.maxOutputTokens.maxValue).toBe(65_536);
