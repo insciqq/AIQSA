@@ -1,9 +1,23 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
-  <rect width="32" height="32" rx="8" fill="#1a1b1e"/>
-  <g transform="translate(6 6) scale(0.8333)" fill="none" stroke="#ececee" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="3.5" y="3.5" width="14" height="14" rx="4.5"/>
-    <path d="M12.5 12.5 21 21"/>
+  <defs>
+    <mask id="cut" maskUnits="userSpaceOnUse" x="0" y="0" width="32" height="32">
+      <rect width="32" height="32" fill="#fff"/>
+      <circle cx="25" cy="7" r="5.5" fill="#000"/>
+    </mask>
+  </defs>
+  <style>
+    .mark { stroke: #1a1b1e; }
+    .dot { fill: #1a1b1e; }
+    @media (prefers-color-scheme: dark) {
+      .mark { stroke: #ececee; }
+      .dot { fill: #ffffff; }
+    }
+  </style>
+  <g mask="url(#cut)">
+    <g class="mark" transform="translate(3 3) scale(1.0833)" fill="none" stroke="#1a1b1e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+      <rect x="3.5" y="3.5" width="14" height="14" rx="4.5"/>
+      <path d="M12.5 12.5 21 21"/>
+    </g>
   </g>
-  <circle cx="25" cy="7" r="5" fill="#0f1011"/>
-  <circle cx="25" cy="7" r="3.5" fill="#ffffff"/>
+  <circle class="dot" cx="25" cy="7" r="3.5" fill="#1a1b1e"/>
 </svg>
