@@ -16,6 +16,7 @@ import {
   createAudioTranscriptionAdapter,
   type AudioTranscriptionAdapter
 } from "../providers/audioTranscription";
+import { observeProviderOperation } from "../providers/providerObservability";
 import type { UsageLimitsRepository } from "../usageLimits/repository";
 import { SpeechToTextCredentialRevokedError, type SpeechToTextConnectionBinding, type SpeechToTextRoleResolution } from "./role";
 import { transcriptionUsageEvent } from "./usage";
@@ -89,6 +90,8 @@ function providerRefusal(error: unknown): TranscriptionRefusal {
     if (error.code === "transcription_request_timed_out") return { refusal: "transcription_timed_out" };
     if (error.code === "transcription_provider_http_error") {
       const status = error.httpStatus ?? 0;
+      // A spent balance does not pass by waiting: the administrator has to act.
+      if (error.quotaExhausted) return { refusal: "dictation_unavailable" };
       if (status === 401 || status === 403) return { refusal: "dictation_unavailable" };
       if (status === 429) return { refusal: "transcription_busy", retryAfterSeconds: 30 };
       if (status >= 400 && status < 500 && status !== 408) return { refusal: "transcription_rejected" };
@@ -153,7 +156,11 @@ export async function transcribeUserAudio(deps: TranscribeUserAudioDeps, input: 
 
   const createAdapter = deps.createAdapter ?? defaultAdapter;
   try {
-    const result = await createAdapter(role.binding, role.modelId).transcribe({ audio, mimeType, signal: input.signal });
+    // Observed like every provider call, so a connection that fails only dictation still shows as failing.
+    const result = await observeProviderOperation(
+      { connectionId: role.binding.connectionId, providerFamily: role.binding.family }, "transcription",
+      () => createAdapter(role.binding, role.modelId).transcribe({ audio, mimeType, signal: input.signal }),
+      { signal: input.signal });
     await record(result.usage);
     logEvent("service_operation", { subsystem: "dictation", stage: "process", outcome: "completed",
       duration_ms: Date.now() - startedAt });

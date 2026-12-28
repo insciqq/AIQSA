@@ -5,6 +5,8 @@ import {
   MAX_TRANSCRIPTION_RESPONSE_BYTES,
   parseTranscriptionUsage
 } from "./audioTranscription";
+import { providerErrorCodeOf } from "./providerErrorCode";
+import { observedFailure } from "./providerObservability";
 
 const bearer = { allowPrivateNetwork: false, apiRoot: "https://api.example.test/v1", authenticationMode: "bearer" as const, responseTimeoutMs: 30_000 };
 const noAuth = { allowPrivateNetwork: true, apiRoot: "http://127.0.0.1:9000/v1", authenticationMode: "none" as const, responseTimeoutMs: 30_000 };
@@ -78,6 +80,17 @@ describe("audio transcription adapter", () => {
     const http = await run(async () => reply({ error: { message: "private upstream detail" } }, 400)).catch((error: unknown) => error);
     expect(http).toMatchObject({ code: "transcription_provider_http_error", httpStatus: 400 });
     expect(String((http as Error).message)).not.toContain("private");
+    // OpenAI answers a spent balance and a passing rate limit with the same 429; only the body tells them apart.
+    const spent = await run(async () => reply({ error: { code: "credit_balance_exhausted", message: "private upstream detail",
+      type: "insufficient_quota" } }, 429)).catch((error: unknown) => error);
+    expect(spent).toMatchObject({ httpStatus: 429, quotaExhausted: true });
+    expect(observedFailure(spent)).toEqual({ code: "provider_quota_exhausted", httpStatus: 429,
+      provider_error_code: providerErrorCodeOf({ code: "credit_balance_exhausted" }), reason: "http" });
+    expect(JSON.stringify(spent)).not.toContain("private");
+    const busy = await run(async () => reply({ error: { code: "rate_limit_exceeded", type: "requests" } }, 429)).catch((error: unknown) => error);
+    expect(busy).toMatchObject({ httpStatus: 429, quotaExhausted: false });
+    expect(observedFailure(busy)).toMatchObject({ code: "provider_rate_limited", httpStatus: 429 });
+    await expect(run(async () => reply({}, 402))).rejects.toMatchObject({ httpStatus: 402, quotaExhausted: true });
     await expect(run(async () => reply("not json"))).rejects.toMatchObject({ code: "transcription_response_invalid" });
     const invalid = await run(async () => reply({ result: "x", usage: { cost: 0.01 } })).catch((error: unknown) => error);
     expect(invalid).toMatchObject({ code: "transcription_response_invalid", usage: { costUsd: 0.01 } });

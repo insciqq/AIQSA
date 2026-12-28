@@ -16,8 +16,10 @@ import {
   providerAuthenticationMode,
   type ProviderConnectionConfiguration
 } from "./providerConfiguration";
+import { markProviderErrorCode, providerErrorCodeOfBody } from "./providerErrorCode";
 import { resolveProviderCredentialSource, type ProviderCredentialSource } from "./providerCredentialSource";
 import { createProviderSafeFetch } from "./providerSafeFetch";
+import { providerQuotaExhaustedBody } from "./responseFailure";
 import { reportedUsageCostUsd } from "./reportedUsageCost";
 
 /** A transcript is short text; anything larger is not a transcription response. */
@@ -55,16 +57,19 @@ export class AudioTranscriptionError extends Error {
   readonly httpStatus: number | null;
   /** What a response the adapter then rejected reported, so the paid call can be accounted. */
   readonly usage: AudioTranscriptionUsage | null;
+  /** The provider named the account's spent balance or quota, not a passing rate limit. */
+  readonly quotaExhausted: boolean;
 
   constructor(
     readonly code: AudioTranscriptionErrorCode,
-    options: Readonly<{ httpStatus?: number; usage?: AudioTranscriptionUsage | null }> = {}
+    options: Readonly<{ httpStatus?: number; quotaExhausted?: boolean; usage?: AudioTranscriptionUsage | null }> = {}
   ) {
     super(code);
     this.name = "AudioTranscriptionError";
     this.httpStatus = Number.isSafeInteger(options.httpStatus) && Number(options.httpStatus) >= 100 &&
       Number(options.httpStatus) <= 599 ? Number(options.httpStatus) : null;
     this.usage = options.usage ?? null;
+    this.quotaExhausted = options.quotaExhausted === true;
   }
 }
 
@@ -172,7 +177,11 @@ export function createAudioTranscriptionAdapter(input: Readonly<{
         }
         const response = await fetchFn(endpoint, { body, headers, method: "POST", redirect: "error", signal: timeout.signal });
         const text = await readBoundedResponseText(response, { maxBytes: MAX_TRANSCRIPTION_RESPONSE_BYTES, signal: timeout.signal });
-        if (!response.ok) throw new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: response.status });
+        if (!response.ok) {
+          throw markProviderErrorCode(new AudioTranscriptionError("transcription_provider_http_error", {
+            httpStatus: response.status, quotaExhausted: response.status === 402 || providerQuotaExhaustedBody(text)
+          }), providerErrorCodeOfBody(text));
+        }
         let parsed: unknown;
         try {
           parsed = JSON.parse(text) as unknown;

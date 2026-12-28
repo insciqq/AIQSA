@@ -16,7 +16,7 @@ import {
 } from "./providerRetry";
 import { providerRequestNotSent } from "./providerSafeFetch";
 import { providerContextLengthRejection, type ProviderContextLengthCounts } from "./responseFailure";
-import { markProviderErrorCode, providerErrorCodeOfBody } from "./providerErrorCode";
+import { markProviderErrorCode, markProviderErrorDetail, providerErrorCodeOfBody } from "./providerErrorCode";
 import { parseRetryAfterMs } from "../retryAfter";
 
 export type GeminiInteractionObject = Record<string, unknown>;
@@ -98,10 +98,35 @@ function geminiKeyRejected(error: Record<string, unknown>): boolean {
     typeof detail.reason === "string" && GEMINI_KEY_REJECTED_REASONS.has(detail.reason));
 }
 
+/**
+ * What a 400 rejected, for telemetry only: Google names it in the message and nowhere else (production 2026-12-27:
+ * three `invalid_request` rejections whose cause no record could name). A reviewed sentence gives its fixed name; a
+ * quoted field path is kept only below a field of the Interactions request, down to the first part a tool's author
+ * could have named. The message itself never leaves.
+ */
+const GEMINI_REJECTED_SENTENCES: readonly (readonly [RegExp, string])[] = [
+  [/\bfunction call turn comes immediately after a user turn\b/iu, "input.function_call_order"],
+  [/\bfunction response turn comes immediately after a function call turn\b/iu, "input.function_result_order"],
+  [/\bnumber of function response parts\b/iu, "input.function_result_count"],
+  [/\bthought[_ ]signature\b/iu, "input.thought_signature"],
+  [/\bunable to process input image\b/iu, "input.image"],
+  [/^invalid input received\b/iu, "input"]
+];
+const GEMINI_REJECTED_PATH = /(?:\bat '|\bCreateInteractionRequest\.)((?:input|tools|generation_config|system_instruction|response_format|model)(?:\[\d{1,4}\]|\.[a-z_]{1,64}){0,8})/u;
+
+function geminiRejectedParam(error: Record<string, unknown>): string | undefined {
+  const message = typeof error.message === "string" ? error.message.slice(0, 2_048) : "";
+  const sentence = GEMINI_REJECTED_SENTENCES.find(([pattern]) => pattern.test(message));
+  if (sentence) return sentence[1];
+  // Below a tool's schema every name is the tool author's.
+  return GEMINI_REJECTED_PATH.exec(message)?.[1]?.replace(/\.(?:parameters|properties|arguments)\b.*$/u, ".schema");
+}
+
 function geminiHttpErrorIdentity(text: string, httpStatus: number): Readonly<{
   code?: GeminiHttpErrorCode;
   counts?: ProviderContextLengthCounts;
   keyRejected?: true;
+  param?: string;
 }> {
   let parsed: unknown;
   try { parsed = JSON.parse(text); } catch { return {}; }
@@ -112,7 +137,10 @@ function geminiHttpErrorIdentity(text: string, httpStatus: number): Readonly<{
   if (counts) return { code: "context_length_exceeded", counts };
   const candidate = value.error.code;
   const code = GEMINI_HTTP_ERROR_CODES.find((item) => item !== "context_length_exceeded" && item === candidate);
-  return httpStatus === 400 && code === undefined && geminiKeyRejected(value.error) ? { keyRejected: true } : { code };
+  if (httpStatus !== 400) return { code };
+  if (code === undefined && geminiKeyRejected(value.error)) return { keyRejected: true };
+  const param = geminiRejectedParam(value.error);
+  return { code, ...(param === undefined ? {} : { param }) };
 }
 
 export type GeminiInteractionsClientRequestOptions = Readonly<{
@@ -206,7 +234,9 @@ async function throwHttpError(response: Response, signal: AbortSignal): Promise<
     }
   }
 
-  const error = markProviderErrorCode(new GeminiHttpError(response.status, identity.code, identity.counts, retryAfterMs), providerError);
+  const error = markProviderErrorDetail(
+    markProviderErrorCode(new GeminiHttpError(response.status, identity.code, identity.counts, retryAfterMs), providerError),
+    { param: identity.param });
   throw identity.keyRejected ? Object.assign(error, { keyRejected: true }) : error;
 }
 

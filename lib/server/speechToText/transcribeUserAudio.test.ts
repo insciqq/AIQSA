@@ -121,6 +121,7 @@ describe("transcribeUserAudio", () => {
       [new AudioTranscriptionError("transcription_request_timed_out"), { refusal: "transcription_timed_out" }],
       [new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: 400 }), { refusal: "transcription_rejected" }],
       [new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: 429 }), { refusal: "transcription_busy", retryAfterSeconds: 30 }],
+      [new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: 429, quotaExhausted: true }), { refusal: "dictation_unavailable" }],
       [new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: 403 }), { refusal: "dictation_unavailable" }],
       [new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: 408 }), { refusal: "transcription_failed" }],
       [new AudioTranscriptionError("transcription_provider_request_failed"), { refusal: "transcription_failed" }],
@@ -136,6 +137,19 @@ describe("transcribeUserAudio", () => {
     } });
     expect(await transcribeUserAudio(invalid.deps, { audio: OGG, userId: "user-1" })).toEqual({ refusal: "transcription_failed" });
     expect(invalid.usage).toEqual([expect.objectContaining({ purpose: "speech_to_text", estimatedCostMicros: 1_000 })]);
+  });
+
+  it("reports each provider call on its connection, so a connection that fails only dictation shows as failing", async () => {
+    const stdout = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+    const { deps } = setup({ transcribe: async () => {
+      throw new AudioTranscriptionError("transcription_provider_http_error", { httpStatus: 429, quotaExhausted: true });
+    } });
+    await transcribeUserAudio(deps, { audio: OGG, userId: "user-1" });
+    const records = stdout.mock.calls.flatMap(([chunk]) => String(chunk).split("\n").filter(Boolean).map((line) => JSON.parse(line) as Record<string, unknown>));
+    expect(records.filter((record) => record.event === "provider_operation")).toEqual([
+      expect.objectContaining({ connectionId: "c1", outcome: "started", providerFamily: "openrouter", stage: "transcription" }),
+      expect.objectContaining({ code: "provider_quota_exhausted", connectionId: "c1", httpStatus: 429, outcome: "failed", stage: "transcription" })
+    ]);
   });
 
   it("rethrows a provider failure after its caller aborted", async () => {

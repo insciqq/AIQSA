@@ -31,6 +31,16 @@ const quotaCodes = new Set([
   "project_spend_limit_exceeded", "organization_usage_limit_exceeded"
 ]);
 
+/** Whether a JSON error body (`{ "error": { "code" } }`) names one of those identities. */
+export function providerQuotaExhaustedBody(text: string): boolean {
+  try {
+    const body = JSON.parse(text) as { error?: { code?: unknown; type?: unknown } | null } | null;
+    const error = body?.error;
+    return typeof error === "object" && error !== null &&
+      [error.code, error.type].some((identity) => typeof identity === "string" && quotaCodes.has(identity));
+  } catch { return false; }
+}
+
 // The provider rejected a value in the request, as with an image over its size limit. Sending it again cannot change
 // that, and the rejection arrives as a failed response on an HTTP 200, so no status says it either.
 const rejectedRequestCodes = new Set(["invalid_value"]);

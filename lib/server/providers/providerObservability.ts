@@ -14,7 +14,7 @@ import { providerStreamProgress } from "./streamProgress";
 import observedFailureCodes from "../observability/failureCodes.json";
 type ObservedFailureCode = string;
 type FailureReason = "unknown" | "cancelled" | "deadline" | "network" | "http" | "safety_limit" | "policy" | "invalid_response";
-type ProviderStage = "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image";
+type ProviderStage = "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image" | "transcription";
 type ProviderStatus = "completed" | "failed" | "cancelled" | "incomplete" | "queued" | "in_progress" | "retrying" | "unknown";
 type ProviderCause = "max_output_tokens" | "content_filter";
 type ProviderObservation = Readonly<{
@@ -342,13 +342,16 @@ export function isProviderHttpFailureClass(code: string): code is ProviderHttpFa
 /** The class of a provider HTTP failure no more specific code describes. It
  * comes from the numeric status alone, or from a reviewed body identity a
  * transport retained (`quotaExhausted`, or `keyRejected` for Google's 400 key
- * rejection); never from body text. A generic non-retryable body rejection
- * keeps its code except for quota. */
+ * rejection); never from body text. A spent quota or balance outranks the
+ * status, since OpenAI answers it with a 429 like a rate limit. A generic
+ * non-retryable body rejection keeps its code except for quota. */
 function providerHttpFailureClass(code: ObservedFailureCode, status: number | undefined,
   quotaExhausted: boolean, keyRejected: boolean): ProviderHttpFailureClass | null {
   if (status === undefined) return null;
   if (code === "provider_response_not_retryable") return quotaExhausted || status === 402 ? "provider_quota_exhausted" : null;
-  if (code !== "unknown") return null;
+  // The transcription adapter's own HTTP code says no more than the status does.
+  if (code !== "unknown" && code !== "transcription_provider_http_error") return null;
+  if (quotaExhausted) return "provider_quota_exhausted";
   return keyRejected || status === 401 || status === 403 ? "provider_auth_rejected"
     : status === 402 ? "provider_quota_exhausted"
     : status === 429 ? "provider_rate_limited"

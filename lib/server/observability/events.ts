@@ -74,7 +74,7 @@ type Reason = "unknown" | "cancelled" | "deadline" | "network" | "http" | "safet
 type ProviderIdentity = Readonly<{ providerFamily?: string; adapterKind?: string; connectionId?: string; providerModelId?: string }>;
 type ProviderFields = ProviderIdentity & CaughtError & Readonly<{
   stage?: "answer" | "compaction" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" |
-    "decisions" | "image";
+    "decisions" | "image" | "transcription";
   outcome?: OperationOutcome; duration_ms?: number; attempt?: number; action?: "none" | "retry" | "stop";
   httpStatus?: number; code?: string; reason?: Reason; timeout_ms?: number; delay_ms?: number;
   abort_source?: "provider_deadline" | "parent_signal" | "unknown";
@@ -232,7 +232,7 @@ export type EventFields = {
     provider_timeout_ms?: number; effective_timeout_ms?: number; request_timeout_ms?: number;
   }>;
   provider_deadline: ProviderIdentity & Readonly<{
-    stage?: "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image";
+    stage?: "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image" | "transcription";
     configured_timeout_ms?: number; provider_timeout_ms?: number; effective_timeout_ms?: number; poll_timeout_ms?: number;
     stream_idle_timeout_ms?: number; stream_absolute_timeout_ms?: number;
   }>;
@@ -241,12 +241,12 @@ export type EventFields = {
     abort_source: NestedAbortSource; duration_ms?: number; timeout_ms?: number;
     deadline_kind?: "operation" | "request" | "sdk_request" | "stream_idle" | "stream_absolute" | "polling";
     last_byte_ms?: number; last_event_ms?: number; response_started?: boolean;
-    operation?: "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image";
+    operation?: "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image" | "transcription";
     attempt?: number;
   }>;
   transport_stage: ProviderIdentity & Readonly<{
     transport: "provider" | "mcp"; stage: "fetch" | "headers" | "body" | "stream" | "parse";
-    operation?: "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image";
+    operation?: "answer" | "search" | "structured_output" | "cancel" | "refresh" | "retrieve" | "embedding" | "rerank" | "decisions" | "image" | "transcription";
     outcome: OperationOutcome; duration_ms?: number; httpStatus?: number; code?: string;
     category?: "dns" | "tls" | "connect" | "timeout" | "parse" | "http" | "aborted" | "unknown";
     bytes?: number; chunks?: number; last_progress_ms?: number; timeout_ms?: number; attempt?: number;

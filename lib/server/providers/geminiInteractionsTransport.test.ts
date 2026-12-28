@@ -11,6 +11,7 @@ import {
   observeProviderOperation,
   providerContextRejection
 } from "./providerObservability";
+import { providerErrorParam } from "./providerErrorCode";
 import { providerFailureMessage } from "./providerFailureMessage";
 import { ProviderSafeFetchError } from "./providerSafeFetch";
 
@@ -92,6 +93,24 @@ describe("Gemini Interactions transport", () => {
       expect(failure).not.toHaveProperty("reportedPromptTokens");
       expect(failure).not.toHaveProperty("reportedMaximumTokens");
     }
+  });
+
+  it.each([
+    ["Please ensure that function call turn comes immediately after a user turn or after a function response turn.", "input.function_call_order"],
+    ["Please ensure that the number of function response parts is equal to the number of function call parts.", "input.function_result_count"],
+    ["Invalid value at 'tools[2].parameters.properties.PRIVATE_NAME' (type), \"PRIVATE_VALUE\"", "tools[2].schema"],
+    ["Invalid value at 'generation_config.thinking_level', \"PRIVATE_VALUE\"", "generation_config.thinking_level"],
+    ["Invalid input received.", "input"],
+    ["Something about 'PRIVATE_VALUE' at 'private.path'", null]
+  ] as const)("names what a 400 rejected without its message: %s", async (message, param) => {
+    const client = createFetchGeminiInteractionsClient({ apiKey: "key", fetchFn: async () =>
+      Response.json({ error: { code: "invalid_request", message } }, { status: 400 }) });
+    const error = await client.createInteraction({ model: "gemini-helium" }).catch((value: unknown) => value);
+    expect(error).toMatchObject({ code: "invalid_request", httpStatus: 400 });
+    expect(providerErrorParam(error)).toBe(param);
+    expect(observedFailure(error)).toEqual({ code: "provider_http_invalid_request", httpStatus: 400, provider_error_code: "invalid_request",
+      ...(param === null ? {} : { provider_error_param: param }), reason: "http" });
+    expect(`${String(error)} ${JSON.stringify(error)} ${param}`).not.toContain("PRIVATE");
   });
 
   it("recovers the ordinary identity from a streaming array envelope", async () => {
