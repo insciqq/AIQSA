@@ -65,7 +65,7 @@ function harness(options: Readonly<{ email?: () => Promise<EmailDispatchResult>;
   let findings: readonly HealthFinding[] = [];
   let connections: readonly HealthAttentionConnection[] = [connection()];
   const emails: SmtpProductMessage[] = [];
-  const pushes: Array<{ body: string; title: string; url: string; userId: string }> = [];
+  const pushes: Array<{ body: string; tag: string; title: string; url: string; userId: string }> = [];
   const memory = memoryStore();
   const readConnections = vi.fn(async () => connections);
   const check = createProviderAlertCheck({
@@ -74,7 +74,7 @@ function harness(options: Readonly<{ email?: () => Promise<EmailDispatchResult>;
     readConnections,
     readFindings: async () => findings,
     sendEmail: async (message) => { emails.push(message); return options.email ? options.email() : { kind: "accepted" }; },
-    sendPush: async (userId, { body, title, url }) => { pushes.push({ body, title, url, userId }); return options.push ? options.push() : 1; },
+    sendPush: async (userId, { body, tag, title, url }) => { pushes.push({ body, tag, title, url, userId }); return options.push ? options.push() : 1; },
     store: memory.store
   });
   return { check, emails, memory, pushes, readConnections,
@@ -130,6 +130,13 @@ describe("provider alerts", () => {
     test.see([quota]);
     await test.check(later(minutes(5)));
     expect(test.emails.map(({ subject }) => subject)).toEqual(["AIQSA: Provider requests are failing", "AIQSA: Provider quota exhausted"]);
+  });
+
+  it("gives each connection its own notice when several fail at once", async () => {
+    const test = harness();
+    test.see([failing(9, 9), { ...failing(6, 6), connectionId: "connection-2" } as HealthFinding], [connection(), connection({ displayName: "Second", id: "connection-2" })]);
+    await expect(test.check(now)).resolves.toEqual({ delivered: 2, undelivered: 0 });
+    expect(new Set(test.pushes.map(({ tag }) => tag))).toEqual(new Set(["aiqsa-provider-failing-connection-1", "aiqsa-provider-failing-connection-2"]));
   });
 
   it("retries an alert that reached nobody, a bounded number of times", async () => {

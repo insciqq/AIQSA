@@ -39,7 +39,8 @@ export function dueProviderAlerts(findings: readonly HealthFinding[], connection
           text: [`${detail}.`, "", "Answers through this connection may fail until it is fixed. This alert is not repeated while the trouble lasts.",
             "", "Open the connection in Control Center:", new URL(path, appBaseUrl).toString()].join("\n")
         },
-        push: { body: detail, tag: `aiqsa-provider-${kind}`, title: item.title, url: path, v: 1 }
+        // One notice per connection and trouble: a shared tag would let one connection replace another's.
+        push: { body: detail, tag: `aiqsa-provider-${kind}-${finding.connectionId}`, title: item.title, url: path, v: 1 }
       },
       key: { connectionId: finding.connectionId, kind }
     }];
