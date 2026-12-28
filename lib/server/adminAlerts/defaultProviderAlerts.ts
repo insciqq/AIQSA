@@ -1,4 +1,4 @@
-import { readProviderHealthFindings } from "../admin/attention/healthRules";
+import { createProviderHealthReader } from "../admin/attention/healthRules";
 import { getAuthConfig, isTestAuthEnabled } from "../auth/config";
 import { emailDispatcher } from "../email/defaultEmail";
 import { prisma } from "../prisma";
@@ -27,7 +27,7 @@ export function getDefaultProviderAlertWorker(): UsageLimitAlertWorker {
       })).map((connection) => ({ ...connection, credentials: connection.credentials.map(({ activeVersion, enabled }) => ({ enabled,
         activeVersion: activeVersion && { activatedAt: activeVersion.activatedAt.toISOString(),
           revokedAt: activeVersion.revokedAt?.toISOString() ?? null } })) })),
-      readFindings: (now) => readProviderHealthFindings(telemetry, now),
+      readFindings: createProviderHealthReader(telemetry),
       sendEmail: (message) => emailDispatcher.send(message),
       sendPush: (userId, message, jobId) => getDefaultBrowserPush().sender.sendMessage(userId, message, jobId),
       store: createProviderHealthAlertStore(prisma)

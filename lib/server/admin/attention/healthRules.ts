@@ -210,18 +210,37 @@ function windowQuery(now: Date, windowMs: number): Pick<TelemetryCounterQuery, "
   return { from: new Date(floorHour(now.getTime() - windowMs)), to: new Date(floorHour(now.getTime()) + HOUR_MS) };
 }
 
-function readProviderOperations(reader: Pick<TelemetryStore, "readCounters">, now: Date, thresholds: HealthThresholds) {
-  return reader.readCounters({ ...windowQuery(now, thresholds.windowMs), events: ["provider_operation"], limit: ROW_LIMIT,
+function readProviderOperations(reader: Pick<TelemetryStore, "readCounters">, now: Date, windowMs: number) {
+  return reader.readCounters({ ...windowQuery(now, windowMs), events: ["provider_operation"], limit: ROW_LIMIT,
     groupBy: ["bucket", "connectionId", "outcome", "code", "httpStatus", "reason", "action"] });
 }
 
-/** The provider findings alone, for the alerts that watch only them (`lib/server/adminAlerts/providerAlerts.ts`). */
-export async function readProviderHealthFindings(
+/**
+ * The provider findings of the last hour alone, for the alerts that watch only them and are read every few minutes
+ * (`lib/server/adminAlerts/providerAlerts.ts`). Hourly counters cannot tell how many of a bucket's requests came
+ * before the window, so successes from before it could hide an outage. Each read remembers the counters, and a read an
+ * hour later subtracts them, which leaves the requests in between. A process younger than the window has nothing to
+ * subtract and counts whole buckets like the attention list.
+ */
+export function createProviderHealthReader(
   reader: Pick<TelemetryStore, "readCounters">,
-  now: Date,
   thresholds: HealthThresholds = HEALTH_ATTENTION_THRESHOLDS
-): Promise<HealthFinding[]> {
-  return providerFindings(within(await readProviderOperations(reader, now, thresholds), now.getTime() - thresholds.windowMs), thresholds);
+): (now: Date) => Promise<HealthFinding[]> {
+  let samples: Array<Readonly<{ at: number; counts: ReadonlyMap<string, number> }>> = [];
+  const key = (row: TelemetryCounterGroup) => JSON.stringify(Object.entries(row.group).sort(([left], [right]) => left < right ? -1 : 1));
+  return async (now) => {
+    const since = now.getTime() - thresholds.windowMs;
+    // One window more, so every bucket the subtracted read counted is here.
+    const rows = await readProviderOperations(reader, now, thresholds.windowMs * 2);
+    const base = samples.filter(({ at }) => at <= since && at > since - thresholds.windowMs).at(-1);
+    samples = [...samples.filter(({ at }) => at >= (base?.at ?? since) && at < now.getTime()),
+      { at: now.getTime(), counts: new Map(rows.map((row) => [key(row), row.count])) }];
+    const recent = within(rows, since);
+    return providerFindings(base ? recent.flatMap((row) => {
+      const count = row.count - (base.counts.get(key(row)) ?? 0);
+      return count > 0 ? [{ ...row, count }] : [];
+    }) : recent, thresholds);
+  };
 }
 
 /** Reads the counters every rule needs, in parallel; any failed read fails the whole health source. */
@@ -237,7 +256,7 @@ export async function readHealthCounterRows(
   const [providerOperations, serverErrors, processStarts, droppedRecords, backgroundErrors, toolOutcomes, jobOutcomes,
     errorFingerprints, errorFirstSeen] =
     await Promise.all([
-      readProviderOperations(reader, now, thresholds),
+      readProviderOperations(reader, now, thresholds.windowMs),
       reader.readCounters({ ...recent, events: SERVER_ERROR_EVENTS, levels: ["error", "fatal"], groupBy: ["bucket"], limit: ROW_LIMIT }),
       reader.readCounters({ ...recent, events: ["process.started"], groupBy: ["bucket", "role"], limit: ROW_LIMIT }),
       reader.readCounters({ ...recent, events: ["logging.dropped_records"], groupBy: ["bucket"], limit: ROW_LIMIT }),

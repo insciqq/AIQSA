@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TelemetryCounterGroup } from "../../telemetry/store";
 import {
+  createProviderHealthReader,
   discordSessionFindings,
   evaluateHealthRules,
   failedRunFindings,
@@ -391,5 +392,76 @@ describe("Discord session health rules", () => {
     const [item] = healthAttentionItems([{ code: "discord_failures_rising", failures: 5, requests: 20 }], null);
     expect(item).toMatchObject({ count: 5, severity: "warn", target: { section: "discord" }, title: "Discord answers are failing" });
     expect(item!.detail).toContain("5 of 20 Discord questions failed in the last hour");
+  });
+});
+
+describe("createProviderHealthReader", () => {
+  const HOUR = 3_600_000;
+  const start = Date.parse("2026-12-21T09:00:00.000Z");
+  type Operation = Readonly<{ minute: number; ok: boolean }>;
+
+  /** Hourly counters as telemetry stores them, of the operations up to each read. */
+  function counters(operations: readonly Operation[]) {
+    return { readCounters: vi.fn(async ({ from, to }: { from: Date; to: Date }) => {
+      const at = clock.getTime();
+      const groups = new Map<string, TelemetryCounterGroup>();
+      for (const { minute, ok } of operations) {
+        const time = start + minute * 60_000;
+        const bucket = Math.floor(time / HOUR) * HOUR;
+        if (time > at || bucket < from.getTime() || bucket >= to.getTime()) continue;
+        const id = `${bucket}:${ok}`;
+        const previous = groups.get(id);
+        groups.set(id, { count: (previous?.count ?? 0) + 1, durationBuckets: [], durationCount: 0, durationMaxMs: null, durationSumMs: 0,
+          firstSeenAt: previous?.firstSeenAt ?? new Date(time), lastSeenAt: new Date(time), valueSum: 0,
+          group: { action: "none", bucket: new Date(bucket), code: ok ? null : "provider_server_error", connectionId: "conn-1",
+            httpStatus: ok ? null : 503, outcome: ok ? "completed" : "failed", reason: ok ? null : "http" } });
+      }
+      return [...groups.values()];
+    }) };
+  }
+  let clock = new Date(start);
+  const at = (minute: number) => { clock = new Date(start + minute * 60_000); return clock; };
+
+  it("counts the last hour alone once it has watched for an hour, so earlier successes hide no outage", async () => {
+    const operations = [...Array.from({ length: 10 }, (_, index) => ({ minute: index + 1, ok: true })), { minute: 55, ok: true },
+      ...[41, 44, 47, 50, 53, 69, 79].map((minute) => ({ minute, ok: false }))].sort((left, right) => left.minute - right.minute);
+    const read = createProviderHealthReader(counters(operations));
+    const seen: Array<readonly [number, number, number]> = [];
+    for (let minute = 0; minute <= 120; minute += 5) {
+      for (const finding of await read(at(minute))) if (finding.code === "provider_runtime_failing") seen.push([minute, finding.failures, finding.total]);
+    }
+    expect(seen).toContainEqual([85, 7, 8]);
+    expect(seen.filter(([minute]) => minute >= 80 && minute <= 100)).toEqual([[80, 7, 8], [85, 7, 8], [90, 7, 8], [95, 7, 8], [100, 7, 8]]);
+    // The hour moves on: at 11:00 only two failures are left in it.
+    expect(seen.filter(([minute]) => minute >= 115)).toEqual([]);
+  });
+
+  it("agrees with an exact count of the hour at every read, across hours and quiet times", async () => {
+    let seed = 7;
+    const random = () => (seed = seed * 48_271 % 2_147_483_647) / 2_147_483_647;
+    const operations: Operation[] = [];
+    for (let minute = 0; minute < 720; minute += 1) {
+      const outage = minute % 240 > 150 && minute % 240 < 215;
+      if (random() < (minute % 180 < 40 ? 0.05 : 0.4)) operations.push({ minute: minute + 0.5, ok: random() > (outage ? 0.85 : 0.05) });
+    }
+    const read = createProviderHealthReader(counters(operations));
+    let raised = 0;
+    for (let minute = 0; minute <= 720; minute += 5) {
+      const [finding] = await read(at(minute));
+      if (minute < 65) continue;
+      const recent = operations.filter((operation) => operation.minute > minute - 60 && operation.minute <= minute);
+      const failures = recent.filter(({ ok }) => !ok).length;
+      const due = failures >= 5 && failures / recent.length >= 0.25;
+      expect(finding ? [finding.code, "failures" in finding && finding.failures, "total" in finding && finding.total] : null, `minute ${minute}`)
+        .toEqual(due ? ["provider_runtime_failing", failures, recent.length] : null);
+      if (due) raised += 1;
+    }
+    expect(raised).toBeGreaterThan(10);
+  });
+
+  it("counts whole hours like the attention list until it has watched for an hour", async () => {
+    const operations = Array.from({ length: 6 }, (_, index) => ({ minute: 60 + index, ok: false }));
+    const read = createProviderHealthReader(counters(operations));
+    expect(await read(at(70))).toEqual([expect.objectContaining({ code: "provider_runtime_failing", failures: 6, total: 6 })]);
   });
 });
