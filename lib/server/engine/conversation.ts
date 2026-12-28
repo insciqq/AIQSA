@@ -1,5 +1,5 @@
 import { textFromContentBlocks } from "../../domain/modelRunEvents";
-import { chatFileMarks } from "../tools/chatFileContext";
+import { attachmentOnlyText, chatFileMarks } from "../tools/chatFileContext";
 import type { ProviderAttachment, ProviderConversationMessage } from "../providers/types";
 import type { TranscriptItem } from "./transcript";
 
@@ -71,7 +71,9 @@ export function buildRunConversation(source: ConversationSource): RunConversatio
       const continued = next?.role === "assistant" && source.nativeAnswers.has(next.id);
       if (source.continuationTurns.has(message.id) && continued) continue;
       const attachmentNotice = marks(message);
-      if (text.trim() || attachmentNotice) items.push({ id: `msg-${message.id}`, kind: "user", text,
+      // An earlier message always stays a user turn: with neither text nor marks it says which files it brought.
+      const sent = text.trim() || attachmentNotice ? text : attachmentOnlyText(message.content.blocks, source.attachments);
+      if (sent !== undefined) items.push({ id: `msg-${message.id}`, kind: "user", text: sent,
         ...(attachmentNotice ? { attachmentNotice } : {}) });
       continue;
     }
