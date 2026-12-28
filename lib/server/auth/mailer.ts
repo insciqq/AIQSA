@@ -10,7 +10,8 @@ export type AuthEmail = {
   to: string;
 };
 
-export type AuthEmailKind = Exclude<SmtpProductMessageKind, "configuration_test" | "scheduled_task_result" | "usage_limit_alert">;
+export type AuthEmailKind = Exclude<SmtpProductMessageKind, "configuration_test" | "provider_health_alert" | "scheduled_task_result" |
+  "usage_limit_alert">;
 
 /**
  * AuthMailer is the small injection boundary used by auth handlers.

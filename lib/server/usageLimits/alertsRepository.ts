@@ -1,10 +1,11 @@
 import { Prisma, type PrismaClient } from "@prisma/client";
+import type { AdminAlertRecipient } from "../adminAlerts/delivery";
 import type { UsageLimitAlertKey, UsageLimitAlertKind } from "./alertsPolicy";
 
 export type UsageLimitAlertClaim = Readonly<{ id: string; kind: UsageLimitAlertKind; userId: string | null }>;
 
 /** An active administrator; `email` only when it is the account's verified address. */
-export type UsageLimitAlertRecipient = Readonly<{ email: string | null; userId: string }>;
+export type UsageLimitAlertRecipient = AdminAlertRecipient;
 
 export type UsageLimitAlertStore = Readonly<{
   /**

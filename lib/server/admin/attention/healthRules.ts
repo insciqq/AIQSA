@@ -210,6 +210,20 @@ function windowQuery(now: Date, windowMs: number): Pick<TelemetryCounterQuery, "
   return { from: new Date(floorHour(now.getTime() - windowMs)), to: new Date(floorHour(now.getTime()) + HOUR_MS) };
 }
 
+function readProviderOperations(reader: Pick<TelemetryStore, "readCounters">, now: Date, thresholds: HealthThresholds) {
+  return reader.readCounters({ ...windowQuery(now, thresholds.windowMs), events: ["provider_operation"], limit: ROW_LIMIT,
+    groupBy: ["bucket", "connectionId", "outcome", "code", "httpStatus", "reason", "action"] });
+}
+
+/** The provider findings alone, for the alerts that watch only them (`lib/server/adminAlerts/providerAlerts.ts`). */
+export async function readProviderHealthFindings(
+  reader: Pick<TelemetryStore, "readCounters">,
+  now: Date,
+  thresholds: HealthThresholds = HEALTH_ATTENTION_THRESHOLDS
+): Promise<HealthFinding[]> {
+  return providerFindings(within(await readProviderOperations(reader, now, thresholds), now.getTime() - thresholds.windowMs), thresholds);
+}
+
 /** Reads the counters every rule needs, in parallel; any failed read fails the whole health source. */
 export async function readHealthCounterRows(
   reader: Pick<TelemetryStore, "readCounters">,
@@ -223,8 +237,7 @@ export async function readHealthCounterRows(
   const [providerOperations, serverErrors, processStarts, droppedRecords, backgroundErrors, toolOutcomes, jobOutcomes,
     errorFingerprints, errorFirstSeen] =
     await Promise.all([
-      reader.readCounters({ ...recent, events: ["provider_operation"], limit: ROW_LIMIT,
-        groupBy: ["bucket", "connectionId", "outcome", "code", "httpStatus", "reason", "action"] }),
+      readProviderOperations(reader, now, thresholds),
       reader.readCounters({ ...recent, events: SERVER_ERROR_EVENTS, levels: ["error", "fatal"], groupBy: ["bucket"], limit: ROW_LIMIT }),
       reader.readCounters({ ...recent, events: ["process.started"], groupBy: ["bucket", "role"], limit: ROW_LIMIT }),
       reader.readCounters({ ...recent, events: ["logging.dropped_records"], groupBy: ["bucket"], limit: ROW_LIMIT }),

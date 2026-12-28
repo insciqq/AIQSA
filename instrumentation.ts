@@ -81,6 +81,14 @@ export async function register(): Promise<void> {
       reportSubsystemFailure({ error, subsystem: "usage_alerts", stage: "startup", code: "usage_alert_startup_failed", action: "degrade" });
     }
     try {
+      const { startDefaultProviderAlerts } = await import("./lib/server/adminAlerts/defaultProviderAlerts");
+      startDefaultProviderAlerts();
+      reportSubsystemHealthy("admin", "startup");
+    } catch (error) {
+      // Provider alerts are best effort; Control Center attention shows the same trouble without them.
+      reportSubsystemFailure({ error, subsystem: "admin", stage: "startup", code: "provider_alert_startup_failed", action: "degrade" });
+    }
+    try {
       const { getDefaultAttachmentProcessingCoordinator } = await import(
         "./lib/server/uploads/defaultProcessing"
       );

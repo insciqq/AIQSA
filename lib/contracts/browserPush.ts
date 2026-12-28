@@ -37,8 +37,8 @@ export type BrowserPushMessage = Readonly<{
   tag: string;
   title: string;
   /**
-   * `/c/<chatId>`, `/scheduled` or, for administrators' budget alerts,
-   * `/admin?section=limits`.
+   * `/c/<chatId>`, `/scheduled` or, for administrators' budget and provider
+   * alerts, a Control Center section (`/admin?section=limits`).
    */
   url: string;
   v: 1;

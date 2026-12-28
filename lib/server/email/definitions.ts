@@ -23,6 +23,7 @@ const MESSAGE_KINDS = new Set<SmtpProductMessageKind>([
   "configuration_test",
   "invitation",
   "password_reset",
+  "provider_health_alert",
   "scheduled_task_result",
   "usage_limit_alert",
   "verification"
@@ -47,6 +48,7 @@ export type SmtpProductMessageKind =
   | "configuration_test"
   | "invitation"
   | "password_reset"
+  | "provider_health_alert"
   | "scheduled_task_result"
   | "usage_limit_alert"
   | "verification";

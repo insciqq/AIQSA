@@ -107,6 +107,7 @@
   "ProviderCredential_connectionId_id_key": {"model": "ProviderCredential", "fields": ["connectionId", "id"]},
   "ProviderCredential_connectionId_label_key": {"model": "ProviderCredential", "fields": ["connectionId", "label"]},
   "ProviderCredential_id_activeVersionId_key": {"model": "ProviderCredential", "fields": ["id", "activeVersionId"]},
+  "ProviderHealthAlert_connectionId_kind_key": {"model": "ProviderHealthAlert", "fields": ["connectionId", "kind"]},
   "ProviderDraftCheck_fingerprint_key": {"model": "ProviderDraftCheck", "fields": ["fingerprint"]},
   "ProviderModelCredentialCheck_tuple_key": {"model": "ProviderModelCredentialCheck", "fields": ["providerModelId", "credentialVersionId", "connectionVersion", "modelVersion"]},
   "ProviderModel_connectionId_id_key": {"model": "ProviderModel", "fields": ["connectionId", "id"]},

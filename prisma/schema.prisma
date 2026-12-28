@@ -1768,6 +1768,7 @@ model ProviderConnection {
   accessGrants        AccessGrant[]
   credentials         ProviderCredential[]     @relation("ProviderConnectionCredentials")
   defaultCredential   ProviderCredential?      @relation("ProviderConnectionDefaultCredential", fields: [id, defaultCredentialId], references: [connectionId, id], onDelete: Restrict, onUpdate: Restrict, map: "ProviderConnection_defaultCredential_fkey")
+  healthAlerts        ProviderHealthAlert[]
   models              ProviderModel[]
   searchOptions       SearchOption[]
 
@@ -2253,6 +2254,28 @@ model UsageLimitAlert {
 
   @@unique([periodStart, kind, userId])
   @@index([userId])
+}
+
+enum ProviderHealthAlertKind {
+  failing
+  key_rejected
+  quota_exhausted
+}
+
+/// One alert to administrators about a provider connection, kept while its trouble lasts
+/// (`lib/server/adminAlerts/providerAlerts.ts`).
+model ProviderHealthAlert {
+  id           String                  @id @default(uuid())
+  connectionId String
+  kind         ProviderHealthAlertKind
+  state        UsageLimitAlertState    @default(claimed)
+  attempts     Int                     @default(1)
+  claimedAt    DateTime
+  settledAt    DateTime?
+  lastSeenAt   DateTime
+  connection   ProviderConnection      @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+
+  @@unique([connectionId, kind])
 }
 
 model WorkspacePolicy {

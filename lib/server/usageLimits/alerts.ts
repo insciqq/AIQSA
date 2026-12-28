@@ -1,7 +1,5 @@
-import type { BrowserPushMessage } from "../../contracts/browserPush";
 import type { AdminUsageLimits } from "../../contracts/usageLimits";
-import type { SmtpProductMessage } from "../email/definitions";
-import type { EmailDispatchResult } from "../email/dispatcher";
+import { deliverAdminAlert, type AdminAlertChannels } from "../adminAlerts/delivery";
 import { logEvent, reportSubsystemFailure, reportSubsystemHealthy, runInBackground } from "../observability";
 import { databaseFailureCode } from "../observability/databaseFailure";
 import {
@@ -14,13 +12,9 @@ import {
 } from "./alertsPolicy";
 import type { UsageLimitAlertClaim, UsageLimitAlertRecipient, UsageLimitAlertStore } from "./alertsRepository";
 
-export type UsageLimitAlertCheckDeps = Readonly<{
+export type UsageLimitAlertCheckDeps = AdminAlertChannels & Readonly<{
   appBaseUrl: string;
   readLimits(now: Date): Promise<AdminUsageLimits>;
-  /** Product email; resolves to the dispatch outcome. */
-  sendEmail(message: SmtpProductMessage): Promise<EmailDispatchResult>;
-  /** Browser push to the user's live devices; resolves to the devices that accepted it. */
-  sendPush(userId: string, message: BrowserPushMessage, jobId: string): Promise<number>;
   store: UsageLimitAlertStore;
 }>;
 
@@ -48,31 +42,10 @@ function previousMonthStart(periodStart: Date): Date {
  * between claim and settlement leaves it `claimed`: ambiguous, never resent.
  */
 export function createUsageLimitAlertCheck(deps: UsageLimitAlertCheckDeps) {
-  /** Sends one alert to every administrator; `true` when anyone received it on any channel. */
-  async function deliver(content: UsageLimitAlertContent, recipients: readonly UsageLimitAlertRecipient[], jobId: string): Promise<boolean> {
-    let reached = false;
-    let emailAvailable = true;
-    for (const recipient of recipients) {
-      if (recipient.email && emailAvailable) {
-        try {
-          const result = await deps.sendEmail({ kind: "usage_limit_alert", ...content.email, to: recipient.email });
-          // An ambiguous result may have been delivered; resending could duplicate it.
-          if (result.kind === "accepted" || result.kind === "ambiguous_after_data") reached = true;
-          if (result.kind === "unavailable") emailAvailable = false;
-        } catch (error) {
-          emailAvailable = false;
-          log({ action: "skip", code: "email_repository_failed", job_id: jobId, outcome: "failed",
-            prisma_code: databaseFailureCode(error), stage: "dispatch" });
-        }
-      }
-      try {
-        if (await deps.sendPush(recipient.userId, content.push, jobId) > 0) reached = true;
-      } catch {
-        // Browser push is best effort; the sender logs its own failures.
-      }
-    }
-    return reached;
-  }
+  const deliver = (content: UsageLimitAlertContent, recipients: readonly UsageLimitAlertRecipient[], jobId: string): Promise<boolean> =>
+    deliverAdminAlert(deps, { content, jobId, kind: "usage_limit_alert", recipients,
+      onEmailFailure: (prismaCode) => log({ action: "skip", code: "email_repository_failed", job_id: jobId, outcome: "failed",
+        prisma_code: prismaCode, stage: "dispatch" }) });
 
   type Settlement = Readonly<{ reached: boolean; settleError: unknown }>;
 
@@ -141,6 +114,9 @@ export type UsageLimitAlertCheck = ReturnType<typeof createUsageLimitAlertCheck>
 
 export type UsageLimitAlertWorkerDeps = Readonly<{
   check(now: Date): Promise<unknown>;
+  /** The subsystem a failed check degrades and its code; budget alerts by default. */
+  failureCode?: string;
+  subsystem?: "admin" | "usage_alerts";
   intervalMs: number;
   /** Random extra delay before each check, so replicas and restarts spread out. */
   jitterMs: number;
@@ -150,12 +126,14 @@ export type UsageLimitAlertWorkerDeps = Readonly<{
 
 /**
  * Runs the check every `intervalMs` plus up to `jitterMs`, one at a time,
- * the first within `jitterMs` of `start`. A failed check degrades the
- * `usage_alerts` subsystem and is retried at the next interval.
+ * the first within `jitterMs` of `start`. A failed check degrades its
+ * subsystem and is retried at the next interval. Provider alerts
+ * (`lib/server/adminAlerts/`) run on it too.
  */
 export function createUsageLimitAlertWorker(deps: UsageLimitAlertWorkerDeps) {
   const clock = deps.now ?? (() => new Date());
   const random = deps.random ?? Math.random;
+  const subsystem = deps.subsystem ?? "usage_alerts";
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running: Promise<void> | null = null;
   let started = false;
@@ -177,9 +155,9 @@ export function createUsageLimitAlertWorker(deps: UsageLimitAlertWorkerDeps) {
   async function runCheck(): Promise<void> {
     try {
       await deps.check(clock());
-      reportSubsystemHealthy("usage_alerts", "reconcile");
+      reportSubsystemHealthy(subsystem, "reconcile");
     } catch (error) {
-      reportSubsystemFailure({ subsystem: "usage_alerts", stage: "reconcile", code: "usage_alert_check_failed",
+      reportSubsystemFailure({ subsystem, stage: "reconcile", code: deps.failureCode ?? "usage_alert_check_failed",
         prisma_code: databaseFailureCode(error), action: "retry" });
     }
   }

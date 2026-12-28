@@ -8,7 +8,7 @@ const startup = vi.hoisted(() => ({
   announce: vi.fn(), failed: vi.fn(), healthy: vi.fn(), hooks: vi.fn(),
   recovery: vi.fn(), attachments: vi.fn(), uploads: vi.fn(),
   activation: vi.fn(), mcp: vi.fn(),
-  scheduledTasks: vi.fn(), push: vi.fn(), usageAlerts: vi.fn(), objectDeletion: vi.fn(),
+  scheduledTasks: vi.fn(), push: vi.fn(), usageAlerts: vi.fn(), providerAlerts: vi.fn(), objectDeletion: vi.fn(),
   telemetry: vi.fn(), telegram: vi.fn(), discord: vi.fn(), background: vi.fn()
 }));
 vi.mock("../lib/server/observability", () => ({ announceProcess: startup.announce, reportSubsystemFailure: startup.failed, reportSubsystemHealthy: startup.healthy }));
@@ -19,6 +19,7 @@ vi.mock("../lib/server/push/defaultBrowserPush", () => ({ startDefaultBrowserPus
 vi.mock("../lib/server/telegram/defaultTelegram", () => ({ startDefaultTelegram: startup.telegram }));
 vi.mock("../lib/server/discord/defaultDiscord", () => ({ startDefaultDiscord: startup.discord }));
 vi.mock("../lib/server/usageLimits/defaultAlerts", () => ({ startDefaultUsageLimitAlerts: startup.usageAlerts }));
+vi.mock("../lib/server/adminAlerts/defaultProviderAlerts", () => ({ startDefaultProviderAlerts: startup.providerAlerts }));
 vi.mock("../lib/server/uploads/defaultProcessing", () => ({ getDefaultAttachmentProcessingCoordinator: startup.attachments }));
 vi.mock("../lib/server/uploads/defaultWorkspaceUploads", () => ({ getWorkspaceUploadService: startup.uploads }));
 vi.mock("../lib/server/retention/defaultObjectDeletion", () => ({ startDefaultObjectDeletionWorker: startup.objectDeletion }));
@@ -49,6 +50,7 @@ describe("optional subsystem startup", () => {
     startup.telegram.mockImplementationOnce(() => { throw new Error("private-telegram-canary"); });
     startup.discord.mockImplementationOnce(() => { throw new Error("private-discord-canary"); });
     startup.usageAlerts.mockImplementationOnce(() => { throw new Error("private-usage-alerts-canary"); });
+    startup.providerAlerts.mockImplementationOnce(() => { throw new Error("private-provider-alerts-canary"); });
     startup.objectDeletion.mockImplementationOnce(() => { throw new Error("private-object-deletion-canary"); });
     await expect(register()).resolves.toBeUndefined();
     expect(startup.uploads).toHaveBeenCalledOnce();
@@ -62,6 +64,7 @@ describe("optional subsystem startup", () => {
       { error: expect.any(Error), subsystem: "telegram", stage: "startup", code: "telegram_startup_failed", action: "degrade" },
       { error: expect.any(Error), subsystem: "discord", stage: "startup", code: "discord_startup_failed", action: "degrade" },
       { error: expect.any(Error), subsystem: "usage_alerts", stage: "startup", code: "usage_alert_startup_failed", action: "degrade" },
+      { error: expect.any(Error), subsystem: "admin", stage: "startup", code: "provider_alert_startup_failed", action: "degrade" },
       { error: expect.any(Error), subsystem: "attachments", stage: "startup", code: "attachment_processing_startup_failed", action: "degrade" },
       { error: expect.any(Error), subsystem: "object_storage", stage: "startup", code: "object_deletion_startup_failed", action: "degrade" },
       { error: expect.any(Error), subsystem: "mcp", stage: "startup", code: "mcp_runtime_startup_failed", action: "degrade" }
@@ -70,7 +73,7 @@ describe("optional subsystem startup", () => {
     expect(startup.objectDeletion).toHaveBeenCalledTimes(2);
     expect(startup.telegram).toHaveBeenCalledTimes(2);
     expect(startup.discord).toHaveBeenCalledTimes(2);
-    for (const subsystem of ["scheduled_tasks", "telegram", "discord", "usage_alerts", "attachments", "object_storage", "mcp"]) {
+    for (const subsystem of ["scheduled_tasks", "telegram", "discord", "usage_alerts", "admin", "attachments", "object_storage", "mcp"]) {
       expect(startup.healthy).toHaveBeenCalledWith(subsystem, "startup");
     }
     expect(JSON.stringify(startup.failed.mock.calls)).not.toContain("canary");

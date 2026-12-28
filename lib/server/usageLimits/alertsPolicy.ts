@@ -1,5 +1,5 @@
-import type { BrowserPushMessage } from "../../contracts/browserPush";
 import { USAGE_LIMIT_WARNING_RATIO, type AdminUsageLimits } from "../../contracts/usageLimits";
+import type { AdminAlertContent } from "../adminAlerts/delivery";
 
 export type UsageLimitAlertKind = "installation_cap_near" | "installation_cap_reached" | "user_budget_reached";
 export type UsageLimitInstallationAlertKind = Exclude<UsageLimitAlertKind, "user_budget_reached">;
@@ -28,10 +28,7 @@ export type DueUsageLimitAlerts = Readonly<{
 }>;
 
 /** What every administrator receives for one alert: an email (the recipient is added per address) and a push. */
-export type UsageLimitAlertContent = Readonly<{
-  email: Readonly<{ subject: string; text: string }>;
-  push: BrowserPushMessage;
-}>;
+export type UsageLimitAlertContent = AdminAlertContent;
 
 /**
  * Users one check claims at most, counted among those still claimable, so the
