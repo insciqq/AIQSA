@@ -369,11 +369,11 @@ describe("MCP runtime coordinator", () => {
     vi.mocked(test.session.ping).mockRejectedValue(new McpClientSessionError({ code: "mcp_ping_unsupported", operation: "ping" }));
     // 32 pages answering within their own deadline take longer than one ping deadline.
     vi.mocked(test.session.listTools).mockImplementation(() => new Promise((resolve) => {
-      setTimeout(() => resolve([...published, tool("tool_1024")]), 32 * (MCP_HEALTH_DEADLINE_MS / 4));
+      setTimeout(() => resolve([...published, tool("tool_1024")]), 32 * (MCP_HEALTH_DEADLINE_MS / 16));
     }));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(test.coordinator.operationalStatus("generation-1")).toBe("checking");
-    await vi.advanceTimersByTimeAsync(32 * (MCP_HEALTH_DEADLINE_MS / 4));
+    await vi.advanceTimersByTimeAsync(32 * (MCP_HEALTH_DEADLINE_MS / 16));
     expect(test.coordinator.operationalStatus("generation-1")).toBe("active");
     expect(vi.mocked(test.session.listTools).mock.calls.at(-1)).toEqual([
       expect.any(AbortSignal), { requestTimeoutMs: MCP_HEALTH_DEADLINE_MS }
@@ -464,7 +464,7 @@ describe("MCP runtime coordinator", () => {
     .map(([chunk]) => JSON.parse(String(chunk)) as Record<string, unknown>)
     .filter((record) => record.event === "job_attempt" && record.stage === "health");
 
-  it("cancels a hanging probe at two seconds, ignores a late success and keeps the runtime live", async () => {
+  it("cancels a hanging probe at its deadline, ignores a late success and keeps the runtime live", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(now);
     const test = harness({ now: () => new Date() });
@@ -473,7 +473,7 @@ describe("MCP runtime coordinator", () => {
     vi.mocked(test.session.ping).mockReturnValue(ping.promise);
     await vi.advanceTimersByTimeAsync(30_000);
     expect(test.coordinator.operationalStatus("generation-1")).toBe("checking");
-    await vi.advanceTimersByTimeAsync(1_999);
+    await vi.advanceTimersByTimeAsync(MCP_HEALTH_DEADLINE_MS - 1);
     expect(test.coordinator.operationalStatus("generation-1")).toBe("checking");
     await vi.advanceTimersByTimeAsync(1);
     expect(vi.mocked(test.session.ping).mock.calls[0]![0]!.signal!.aborted).toBe(true);

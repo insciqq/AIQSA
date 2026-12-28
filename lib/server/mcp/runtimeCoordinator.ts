@@ -230,9 +230,13 @@ type StartingRuntime = {
 const DEFAULT_INTERVAL_MS = 30_000;
 const MAX_PARALLEL_STARTS = 4;
 export const MCP_HEALTH_CADENCE_MS = 30_000;
-export const MCP_HEALTH_DEADLINE_MS = 2_000;
 /**
- * A single-process MCP server busy with a long call misses a 2-second ping
+ * How long a ping, or one page of an inventory read, may take. A gateway in front of many servers answered its pings in
+ * 2.5 to 10 seconds under load, call after call succeeding (production 2026-12-28), and at 2 seconds it was evicted.
+ */
+export const MCP_HEALTH_DEADLINE_MS = 10_000;
+/**
+ * A single-process MCP server busy with a long call can miss a ping
  * (production 2026-11-07), so a timed-out probe alone does not evict: only
  * this many consecutive timeouts with no protocol success in between do. Any
  * other probe failure still evicts at once.
