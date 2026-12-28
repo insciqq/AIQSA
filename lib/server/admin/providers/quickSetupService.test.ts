@@ -333,7 +333,7 @@ describe("provider Quick setup service", () => {
     expect(JSON.stringify(value.onCompleted.mock.calls[0])).not.toContain("sk-current-catalog");
   });
 
-  it("turns on Gemini 4 Carbon, Argon, Gemini Helium and Hydrogen but no legacy Gemini model in a fresh Gemini setup", async () => {
+  it("turns on Gemini 4 Carbon, Gemini Helium and Hydrogen but no legacy Gemini model, the retired Argon included, in a fresh Gemini setup", async () => {
     const value = fixture({
       modelIds: [
         "gemini-3.1-pro-preview",
@@ -364,7 +364,6 @@ describe("provider Quick setup service", () => {
     }))).toEqual([
       { candidateId: "p2-g1", upstreamModelId: "gemini-3.8-flash" },
       { candidateId: "p12-g7", upstreamModelId: "gemini-4-carbon" },
-      { candidateId: "p10-g6", upstreamModelId: "gemini-4-argon" },
       { candidateId: "p17-g10", upstreamModelId: "gemini-helium" },
       { candidateId: "p12-g8", upstreamModelId: "gemini-4-hydrogen" },
       { candidateId: "p2-g3", upstreamModelId: "gemini-3.5-flash-lite" }
@@ -374,13 +373,12 @@ describe("provider Quick setup service", () => {
     );
     expect(plan.candidates.every(({ configuration }) =>
       configuration.capabilities.nativePdfInput)).toBe(true);
-    expect(value.pdfInputProbe).toHaveBeenCalledTimes(6);
+    expect(value.pdfInputProbe).toHaveBeenCalledTimes(5);
     expect(result).toMatchObject({
       model: { displayName: "Gemini 3.8 Flash" },
       models: [
         { displayName: "Gemini 3.8 Flash" },
         { displayName: "Gemini 4 Carbon" },
-        { displayName: "Gemini 4 Argon" },
         { displayName: "Gemini Helium" },
         { displayName: "Gemini 4 Hydrogen" },
         { displayName: "Gemini 3.5 Flash-Lite" }
@@ -495,7 +493,7 @@ describe("provider Quick setup service", () => {
         expectedState: state,
         provider: "openai",
         secret: "sk-picker",
-        selectedModel: { candidateId: "p9-o7", policyVersion: 17 }
+        selectedModel: { candidateId: "p9-o7", policyVersion: 18 }
       }
     });
     expect(result.outcome).toBe("ready");
@@ -511,7 +509,7 @@ describe("provider Quick setup service", () => {
         expectedState: await expectedState(value.service, "openai"),
         provider: "openai",
         secret: "sk-legacy-choice",
-        selectedModel: { candidateId: "p2-o1", policyVersion: 17 }
+        selectedModel: { candidateId: "p2-o1", policyVersion: 18 }
       }
     })).rejects.toMatchObject({ code: "provider_quick_setup_selection_invalid" });
     expect(value.order).toEqual([]);
@@ -646,7 +644,7 @@ describe("provider Quick setup service", () => {
     });
     const value = fixture({
       inspections: { openrouter: replacement },
-      modelIds: ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"]
+      modelIds: ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1214"]
     });
     await value.service.setup({
       actor,
@@ -662,7 +660,7 @@ describe("provider Quick setup service", () => {
       mode: "replacement",
       preservedModels: replacement.preservedModels
     });
-    expect(plan.candidates.map(({ candidateId }) => candidateId)).toEqual(["p11-r17", "p8-r6"]);
+    expect(plan.candidates.map(({ candidateId }) => candidateId)).toEqual(["p18-r29", "p8-r6"]);
   });
 
   it("preserves every currently available model on replacement", async () => {
@@ -1003,7 +1001,7 @@ describe("provider Quick setup service", () => {
         expectedState: await expectedState(value.service, "openai"),
         provider: "openai",
         secret: "sk-second-account",
-        selectedModel: { candidateId: "p9-o7", policyVersion: 17 }
+        selectedModel: { candidateId: "p9-o7", policyVersion: 18 }
       }
     })).rejects.toMatchObject({ code: "provider_quick_setup_selection_invalid" });
     expect(value.order).toEqual([]);
@@ -1024,6 +1022,8 @@ describe("provider Quick setup service", () => {
     ]);
     expect(snapshot.providers.find(({ provider }) => provider === "anthropic")?.candidateModels).toEqual([
       { displayName: "Claude Opus 5.5" },
+      { displayName: "Claude Opus 5.6" },
+      { displayName: "Claude Sonnet 5.6" },
       { displayName: "Claude Sonnet 5.5" },
       { displayName: "Claude Haiku 5.5" },
       { displayName: "Claude Fable 5.2" },

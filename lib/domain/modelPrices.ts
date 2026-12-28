@@ -2,8 +2,9 @@ import type { AdminProviderModelClass } from "../contracts/adminProviders";
 import type { ModelTokenPricing } from "./usage";
 
 // Base token tariffs checked 2026-10-15, GPT-6.2, Claude Fable 5.2 and Gemini 4 Neon on 2026-11-19,
-// GPT-6.1 Terra on 2026-11-25, GPT-6.3 Astra on 2026-12-11, Gemini Helium on 2026-12-18. Image models have no catalog tariff,
-// so their prices stay unknown.
+// GPT-6.1 Terra on 2026-11-25, GPT-6.3 Astra on 2026-12-11, Gemini Helium on 2026-12-18, Claude Opus and Sonnet 5.6, Sonnet 5.5,
+// GPT-5.6 Sol, Gemini Pro Latest and DeepSeek V4.1 Flash 1214 on 2026-12-28. Image models have no catalog tariff, so their prices
+// stay unknown.
 // Runtime never refreshes saved prices.
 // https://developers.openai.com/api/docs/pricing
 // https://platform.claude.com/docs/en/about-claude/pricing
@@ -22,7 +23,8 @@ const openai: Record<string, Tariff> = {
   "gpt-6.1-terra": [1, 0.05, 1.25, 5],
   "gpt-6-sol": [2, 0.2, 2.5, 10],
   "gpt-6-luna": [0.1, 0.01, 0.125, 0.5],
-  "gpt-5.6-sol": [4, 0.4, 5, 20],
+  // List price; the introductory price (4, 0.4, 5, 20) ran at least through 2026-11-21.
+  "gpt-5.6-sol": [5, 0.5, 6.25, 30],
   "gpt-5.6-terra": [2, 0.2, 2.5, 12],
   "gpt-5.6-luna": [0.2, 0.02, 0.25, 1.2],
   "gpt-5.5": [5, 0.5, null, 30]
@@ -31,8 +33,10 @@ const anthropic: Record<string, Tariff> = {
   // The adapter never requests a one-hour lifetime; ephemeral defaults to five minutes.
   "claude-fable-5-2": [8, 0.2, 10, 40],
   "claude-fable-5-1": [10, 0.25, 12.5, 50],
+  "claude-opus-5-6": [4, 0.2, 5, 20],
+  "claude-sonnet-5-6": [2, 0.1, 2.5, 10],
   "claude-opus-5-5": [4, 0.2, 5, 20],
-  "claude-sonnet-5-5": [2, 0.2, 2.5, 10],
+  "claude-sonnet-5-5": [2, 0.1, 2.5, 10],
   // Base card for prompts up to 100K tokens; the long-prompt card is not modeled.
   "claude-haiku-5-5": [0.1, 0.01, 0.125, 0.5],
   "claude-opus-5": [5, 0.5, 6.25, 25],
@@ -44,11 +48,13 @@ const gemini: Record<string, Tariff> = {
   // from 2027-01-01); estimates overstate the cost until then instead of needing a later migration.
   // Carbon and Hydrogen checked 2026-11-13, Neon 2026-11-19, Helium 2026-12-18; Hydrogen, Neon and
   // Helium announce no price change. Helium keeps Hydrogen's price.
+  // From 2027-01-12 Google charges cache writes on "all Gemini 4 models" at 1.25x input; it names no usage field for them,
+  // so until a response reports write tokens their estimates stay at the input price. Helium is not named: no write price.
   "gemini-helium": [1.5, 0.075, null, 7.5],
-  "gemini-4-neon": [3, 0.15, null, 15],
-  "gemini-4-carbon": [4, 0.2, null, 20],
-  "gemini-4-argon": [4, 0.2, null, 20],
-  "gemini-4-hydrogen": [1.5, 0.075, null, 7.5],
+  "gemini-4-neon": [3, 0.15, 3.75, 15],
+  "gemini-4-carbon": [4, 0.2, 5, 20],
+  "gemini-4-argon": [4, 0.2, 5, 20],
+  "gemini-4-hydrogen": [1.5, 0.075, 1.875, 7.5],
   "gemini-3.8-flash": [1.5, 0.15, null, 7.5],
   "gemini-3.6-flash": [1.5, 0.15, null, 7.5],
   "gemini-3.5-flash": [1.5, 0.15, null, 9],
@@ -75,6 +81,8 @@ const openrouter: Record<string, Tariff> = {
   "openai/gpt-6-luna-pro": openai["gpt-6-luna"],
   "anthropic/claude-fable-5.2": anthropic["claude-fable-5-2"],
   "anthropic/claude-fable-5.1": anthropic["claude-fable-5-1"],
+  "anthropic/claude-opus-5.6": anthropic["claude-opus-5-6"],
+  "anthropic/claude-sonnet-5.6": anthropic["claude-sonnet-5-6"],
   "anthropic/claude-opus-5.5": anthropic["claude-opus-5-5"],
   "anthropic/claude-sonnet-5.5": anthropic["claude-sonnet-5-5"],
   "anthropic/claude-haiku-5.5": anthropic["claude-haiku-5-5"],
@@ -87,9 +95,12 @@ const openrouter: Record<string, Tariff> = {
   "google/gemini-4-hydrogen": gemini["gemini-4-hydrogen"],
   "google/gemini-3.8-flash": gemini["gemini-3.8-flash"],
   "google/gemini-3.5-flash": gemini["gemini-3.5-flash"],
-  "~google/gemini-pro-latest": gemini["gemini-3.1-pro-preview"],
+  // The alias follows Google's latest Pro, Gemini 4 Carbon since its release.
+  "~google/gemini-pro-latest": gemini["gemini-4-carbon"],
   // OpenRouter's top-level default pricing; weekday UTC peak overrides are out of scope.
-  // V4.1 Flash checked 2026-10-18; 1017 costs double on weekdays UTC 01:00-04:00 and 06:00-10:00.
+  // V4.1 Flash checked 2026-10-18, 1214 on 2026-12-28 at DeepSeek's own endpoint; 1017 and 1214 cost double on weekdays
+  // UTC 01:00-04:00 and 06:00-10:00.
+  "deepseek/deepseek-v4.1-flash-1214": [0.15, 0.003, null, 0.6],
   "deepseek/deepseek-v4.1-flash-1017": [0.15, 0.003, null, 0.6],
   "deepseek/deepseek-v4.1-flash": [0.04, 0.0016, null, 0.144],
   "deepseek/deepseek-v4-pro-0813": [0.66, 0.022, null, 1.98],

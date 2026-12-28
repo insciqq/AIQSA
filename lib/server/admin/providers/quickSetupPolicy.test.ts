@@ -11,7 +11,7 @@ import {
 
 describe("provider Quick setup policy", () => {
   it("keeps the current-model candidates, defaults, and recommendations explicit", () => {
-    expect(ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION).toBe(17);
+    expect(ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION).toBe(18);
     expect(adminProviderQuickSetupPolicy("openai").connection.configuration.responseTimeoutMs)
       .toBe(300_000);
     const definitions = (provider: Parameters<typeof adminProviderQuickSetupPolicy>[0]) =>
@@ -37,6 +37,8 @@ describe("provider Quick setup policy", () => {
     ]);
     expect(definitions("anthropic")).toEqual([
       { id: "p9-a5", recommended: true, templateKey: "anthropic:claude-opus-5-5" },
+      { id: "p18-a9", recommended: false, templateKey: "anthropic:claude-opus-5-6" },
+      { id: "p18-a10", recommended: false, templateKey: "anthropic:claude-sonnet-5-6" },
       { id: "p10-a6", recommended: false, templateKey: "anthropic:claude-sonnet-5-5" },
       { id: "p10-a7", recommended: false, templateKey: "anthropic:claude-haiku-5-5" },
       { id: "p13-a8", recommended: false, templateKey: "anthropic:claude-fable-5-2" },
@@ -49,16 +51,18 @@ describe("provider Quick setup policy", () => {
       { id: "p2-g1", recommended: true, templateKey: "gemini:gemini-3.8-flash" },
       { id: "p13-g9", recommended: false, templateKey: "gemini:gemini-4-neon" },
       { id: "p12-g7", recommended: false, templateKey: "gemini:gemini-4-carbon" },
-      { id: "p10-g6", recommended: false, templateKey: "gemini:gemini-4-argon" },
       { id: "p17-g10", recommended: false, templateKey: "gemini:gemini-helium" },
       { id: "p12-g8", recommended: false, templateKey: "gemini:gemini-4-hydrogen" },
       { id: "p2-g3", recommended: false, templateKey: "gemini:gemini-3.5-flash-lite" },
+      { id: "p10-g6", legacy: true, recommended: false, templateKey: "gemini:gemini-4-argon" },
       { id: "p7-g5", legacy: true, recommended: false, templateKey: "gemini:gemini-3.6-flash" },
       { id: "p2-g2", legacy: true, recommended: false, templateKey: "gemini:gemini-3.5-flash" },
       { id: "p2-g4", legacy: true, recommended: false, templateKey: "gemini:gemini-3.1-pro-preview" }
     ]);
     expect(definitions("openrouter")).toEqual([
       { id: "p9-r7", recommended: true, templateKey: "openrouter:anthropic/claude-opus-5.5" },
+      { id: "p18-r27", recommended: false, templateKey: "openrouter:anthropic/claude-opus-5.6" },
+      { id: "p18-r28", recommended: false, templateKey: "openrouter:anthropic/claude-sonnet-5.6" },
       { id: "p10-r12", recommended: false, templateKey: "openrouter:anthropic/claude-sonnet-5.5" },
       { id: "p10-r13", recommended: false, templateKey: "openrouter:anthropic/claude-haiku-5.5" },
       { id: "p13-r20", recommended: false, templateKey: "openrouter:openai/gpt-6.2-sol" },
@@ -69,7 +73,6 @@ describe("provider Quick setup policy", () => {
       { id: "p14-r24", recommended: false, templateKey: "openrouter:openai/gpt-6.1-terra" },
       { id: "p13-r23", recommended: false, templateKey: "openrouter:google/gemini-4-neon" },
       { id: "p12-r18", recommended: false, templateKey: "openrouter:google/gemini-4-carbon" },
-      { id: "p10-r16", recommended: false, templateKey: "openrouter:google/gemini-4-argon" },
       { id: "p17-r26", recommended: false, templateKey: "openrouter:google/gemini-helium" },
       { id: "p12-r19", recommended: false, templateKey: "openrouter:google/gemini-4-hydrogen" },
       { id: "p9-r8", recommended: false, templateKey: "openrouter:openai/gpt-6-sol" },
@@ -78,16 +81,18 @@ describe("provider Quick setup policy", () => {
       { id: "p9-r11", recommended: false, templateKey: "openrouter:openai/gpt-6-luna-pro" },
       { id: "p1-r2", recommended: false, templateKey: "openrouter:google/gemini-3.8-flash" },
       { id: "p1-r3", recommended: false, templateKey: "openrouter:deepseek/deepseek-v4-pro-0813" },
-      { id: "p11-r17", recommended: false, templateKey: "openrouter:deepseek/deepseek-v4.1-flash-1017" },
+      { id: "p18-r29", recommended: false, templateKey: "openrouter:deepseek/deepseek-v4.1-flash-1214" },
       { id: "p13-r22", recommended: false, templateKey: "openrouter:anthropic/claude-fable-5.2" },
       { id: "p7-r4", recommended: false, templateKey: "openrouter:anthropic/claude-fable-5.1" },
       { id: "p7-r5", recommended: false, templateKey: "openrouter:openai/gpt-6-astra" },
       { id: "p1-r1", legacy: true, recommended: false, templateKey: "openrouter:anthropic/claude-opus-5" },
+      { id: "p11-r17", legacy: true, recommended: false, templateKey: "openrouter:deepseek/deepseek-v4.1-flash-1017" },
+      { id: "p10-r16", legacy: true, recommended: false, templateKey: "openrouter:google/gemini-4-argon" },
       { id: "p8-r6", legacy: true, recommended: false, templateKey: "openrouter:deepseek/deepseek-v4.1-flash" }
     ]);
     expect(adminProviderQuickSetupPolicy("openrouter").candidates.filter(({ templateKey }) =>
       templateKey.startsWith("openrouter:deepseek/deepseek-v4.1-flash")).map(({ displayName }) => displayName))
-      .toEqual(["DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash 0910"]);
+      .toEqual(["DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash 1017", "DeepSeek V4.1 Flash 0910"]);
     expect(definitions("deepseek")).toEqual([
       { id: "p8-d4", recommended: true, templateKey: "deepseek:deepseek-flash" },
       { id: "p6-d1", recommended: false, templateKey: "deepseek:deepseek-v4-pro" }
@@ -127,7 +132,7 @@ describe("provider Quick setup policy", () => {
       .toMatchObject({ candidate: { candidateId: "p10-o8" }, kind: "selected" });
     // GPT-6.1 Terra is offered, never recommended, and an administrator may still pick it.
     expect(decideAdminProviderQuickSetupModel({ modelIds: ["gpt-6.2-sol", "gpt-6.1-terra"], policy,
-      selectedModel: { candidateId: "p14-o11", policyVersion: 17 } }))
+      selectedModel: { candidateId: "p14-o11", policyVersion: 18 } }))
       .toMatchObject({ candidate: { candidateId: "p14-o11", configuration: { upstreamModelId: "gpt-6.1-terra" } }, kind: "selected" });
     expect(decideAdminProviderQuickSetupModel({ modelIds: ["openai/gpt-6.1-terra", "anthropic/claude-opus-5.5"],
       policy: adminProviderQuickSetupPolicy("openrouter") })).toMatchObject({ candidate: { candidateId: "p9-r7" }, kind: "selected" });
@@ -153,21 +158,21 @@ describe("provider Quick setup policy", () => {
       modelIds: ["gpt-5.6-terra", "gpt-6-sol"], policy: openai
     })).toMatchObject({ candidate: { candidateId: "p9-o6" }, kind: "selected" });
     expect(decideAdminProviderQuickSetupModel({
-      modelIds: ["gpt-5.6-terra"], policy: openai, selectedModel: { candidateId: "p2-o1", policyVersion: 17 }
+      modelIds: ["gpt-5.6-terra"], policy: openai, selectedModel: { candidateId: "p2-o1", policyVersion: 18 }
     })).toEqual({ kind: "selection_invalid" });
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["anthropic/claude-opus-5", "google/gemini-3.8-flash"], policy: adminProviderQuickSetupPolicy("openrouter")
     })).toMatchObject({ candidate: { candidateId: "p1-r2" }, kind: "selected" });
     const openrouter = adminProviderQuickSetupPolicy("openrouter");
-    const bothFlashes = ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017"];
-    expect(decideAdminProviderQuickSetupModel({ modelIds: ["deepseek/deepseek-v4.1-flash"], policy: openrouter }))
+    const flashes = ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-1017", "deepseek/deepseek-v4.1-flash-1214"];
+    expect(decideAdminProviderQuickSetupModel({ modelIds: flashes.slice(0, 2), policy: openrouter }))
       .toEqual({ kind: "unsupported_catalog" });
-    expect(decideAdminProviderQuickSetupModel({ modelIds: bothFlashes, policy: openrouter }))
-      .toMatchObject({ candidate: { candidateId: "p11-r17", configuration: { upstreamModelId: "deepseek/deepseek-v4.1-flash-1017" } }, kind: "selected" });
-    expect(decideAdminProviderQuickSetupModel({ modelIds: bothFlashes, policy: openrouter,
-      selectedModel: { candidateId: "p11-r17", policyVersion: 17 } })).toMatchObject({ candidate: { candidateId: "p11-r17" }, kind: "selected" });
-    expect(decideAdminProviderQuickSetupModel({ modelIds: bothFlashes, policy: openrouter,
-      selectedModel: { candidateId: "p8-r6", policyVersion: 17 } })).toEqual({ kind: "selection_invalid" });
+    expect(decideAdminProviderQuickSetupModel({ modelIds: flashes, policy: openrouter }))
+      .toMatchObject({ candidate: { candidateId: "p18-r29", configuration: { upstreamModelId: "deepseek/deepseek-v4.1-flash-1214" } }, kind: "selected" });
+    expect(decideAdminProviderQuickSetupModel({ modelIds: flashes, policy: openrouter,
+      selectedModel: { candidateId: "p18-r29", policyVersion: 18 } })).toMatchObject({ candidate: { candidateId: "p18-r29" }, kind: "selected" });
+    expect(decideAdminProviderQuickSetupModel({ modelIds: flashes, policy: openrouter,
+      selectedModel: { candidateId: "p8-r6", policyVersion: 18 } })).toEqual({ kind: "selection_invalid" });
   });
 
   it("requires an exact policy-owned selected candidate observed by the repeated check", () => {
@@ -175,12 +180,12 @@ describe("provider Quick setup policy", () => {
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["google/gemini-3.8-flash"],
       policy,
-      selectedModel: { candidateId: "p1-r2", policyVersion: 17 }
+      selectedModel: { candidateId: "p1-r2", policyVersion: 18 }
     }).kind).toBe("selected");
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["other"],
       policy,
-      selectedModel: { candidateId: "p1-r2", policyVersion: 17 }
+      selectedModel: { candidateId: "p1-r2", policyVersion: 18 }
     })).toEqual({ kind: "selection_invalid" });
     expect(decideAdminProviderQuickSetupModel({
       modelIds: ["openai/gpt-6-sol"],

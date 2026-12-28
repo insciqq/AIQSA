@@ -23,8 +23,8 @@ describe("catalog token tariffs", () => {
     };
     for (const [keys, expected] of [
       [["openai:gpt-6.1-sol", "openrouter:openai/gpt-6.1-sol", "openrouter:openai/gpt-6.1-sol-pro"], [2, 0.1, 2.5, 10]],
-      [["gemini:gemini-4-argon", "openrouter:google/gemini-4-argon"], [4, 0.2, null, 20]],
-      [["anthropic:claude-sonnet-5-5", "openrouter:anthropic/claude-sonnet-5.5"], [2, 0.2, 2.5, 10]],
+      [["gemini:gemini-4-argon", "openrouter:google/gemini-4-argon"], [4, 0.2, 5, 20]],
+      [["anthropic:claude-sonnet-5-5", "openrouter:anthropic/claude-sonnet-5.5"], [2, 0.1, 2.5, 10]],
       [["anthropic:claude-haiku-5-5", "openrouter:anthropic/claude-haiku-5.5"], [0.1, 0.01, 0.125, 0.5]]
     ] as const) for (const key of keys) expect(tariff(key), key).toEqual(expected);
   });
@@ -36,10 +36,10 @@ describe("catalog token tariffs", () => {
       return [inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion, cacheWriteInputTokenPriceUsdPerMillion,
         outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand];
     };
-    expect(tariff("gemini:gemini-4-carbon")).toEqual([4, 0.2, null, 20, 14]);
-    expect(tariff("gemini:gemini-4-hydrogen")).toEqual([1.5, 0.075, null, 7.5, 14]);
-    expect(tariff("openrouter:google/gemini-4-carbon")).toEqual([4, 0.2, null, 20, null]);
-    expect(tariff("openrouter:google/gemini-4-hydrogen")).toEqual([1.5, 0.075, null, 7.5, null]);
+    expect(tariff("gemini:gemini-4-carbon")).toEqual([4, 0.2, 5, 20, 14]);
+    expect(tariff("gemini:gemini-4-hydrogen")).toEqual([1.5, 0.075, 1.875, 7.5, 14]);
+    expect(tariff("openrouter:google/gemini-4-carbon")).toEqual([4, 0.2, 5, 20, null]);
+    expect(tariff("openrouter:google/gemini-4-hydrogen")).toEqual([1.5, 0.075, 1.875, 7.5, null]);
   });
 
   it("prices Gemini Helium at Hydrogen's tariff directly and through OpenRouter", () => {
@@ -63,11 +63,27 @@ describe("catalog token tariffs", () => {
     expect(tariff("openai:gpt-6.2-astra")).toEqual([8, 0.4, 10, 40, 10]);
     expect(tariff("openai:gpt-6.2-sol")).toEqual([2, 0.1, 2.5, 10, 10]);
     expect(tariff("anthropic:claude-fable-5-2")).toEqual([8, 0.2, 10, 40, 10]);
-    expect(tariff("gemini:gemini-4-neon")).toEqual([3, 0.15, null, 15, 14]);
+    expect(tariff("gemini:gemini-4-neon")).toEqual([3, 0.15, 3.75, 15, 14]);
     expect(tariff("openrouter:openai/gpt-6.2-astra")).toEqual([8, 0.4, 10, 40, null]);
     expect(tariff("openrouter:openai/gpt-6.2-sol")).toEqual([2, 0.1, 2.5, 10, null]);
     expect(tariff("openrouter:anthropic/claude-fable-5.2")).toEqual([8, 0.2, 10, 40, null]);
-    expect(tariff("openrouter:google/gemini-4-neon")).toEqual([3, 0.15, null, 15, null]);
+    expect(tariff("openrouter:google/gemini-4-neon")).toEqual([3, 0.15, 3.75, 15, null]);
+  });
+
+  it("carries the prices checked 2026-12-28: Claude 5.6, GPT-5.6 Sol's list price, Gemini Pro Latest and DeepSeek 1214", () => {
+    const tariff = (key: string) => {
+      const { inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion,
+        cacheWriteInputTokenPriceUsdPerMillion, outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand } = catalogModelTokenPricing(key);
+      return [inputTokenPriceUsdPerMillion, cachedInputTokenPriceUsdPerMillion, cacheWriteInputTokenPriceUsdPerMillion,
+        outputTokenPriceUsdPerMillion, webSearchPriceUsdPerThousand];
+    };
+    expect(tariff("anthropic:claude-opus-5-6")).toEqual([4, 0.2, 5, 20, 10]);
+    expect(tariff("anthropic:claude-sonnet-5-6")).toEqual([2, 0.1, 2.5, 10, 10]);
+    expect(tariff("openrouter:anthropic/claude-opus-5.6")).toEqual([4, 0.2, 5, 20, null]);
+    expect(tariff("openrouter:anthropic/claude-sonnet-5.6")).toEqual([2, 0.1, 2.5, 10, null]);
+    expect(tariff("openai:gpt-5.6-sol")).toEqual([5, 0.5, 6.25, 30, 10]);
+    expect(tariff("openrouter:~google/gemini-pro-latest")).toEqual([4, 0.2, 5, 20, null]);
+    expect(tariff("openrouter:deepseek/deepseek-v4.1-flash-1214")).toEqual([0.15, 0.003, null, 0.6, null]);
   });
 
   it("prices GPT-6.3 Astra directly and through OpenRouter at its short-context card, and leaves Nano Banana 3 unpriced", () => {

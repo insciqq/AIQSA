@@ -512,6 +512,10 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
   openAIReasoningModel("gpt-5.6-luna", "GPT-5.6 Luna"),
   anthropicClaude5Model("claude-fable-5-2", "Claude Fable 5.2"),
   anthropicClaude5Model("claude-fable-5-1", "Claude Fable 5.1"),
+  // Anthropic defaults both 5.6 models to medium effort; the catalog keeps high like the 5.5 models they succeed.
+  // Opus 5.6 needs an organization with 30-day data retention: any other gets HTTP 400, so setup leaves it off there.
+  anthropicClaude5Model("claude-opus-5-6", "Claude Opus 5.6"),
+  anthropicClaude5Model("claude-sonnet-5-6", "Claude Sonnet 5.6"),
   anthropicClaude5Model("claude-opus-5-5", "Claude Opus 5.5"),
   anthropicClaude5Model("claude-sonnet-5-5", "Claude Sonnet 5.5"),
   anthropicClaude5Model("claude-haiku-5-5", "Claude Haiku 5.5"),
@@ -632,9 +636,14 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
   }),
   openRouterModel(
     deepSeekModel({ displayName: "DeepSeek V4.1 Flash", modelId: "deepseek-flash", vision: true }),
+    "deepseek/deepseek-v4.1-flash-1214"
+  ),
+  // The October and September snapshots, kept for the connections that already use them: DeepSeek serves only the
+  // December one through OpenRouter (checked 2026-12-28), so these run on other hosts.
+  openRouterModel(
+    deepSeekModel({ displayName: "DeepSeek V4.1 Flash 1017", modelId: "deepseek-flash", vision: true }),
     "deepseek/deepseek-v4.1-flash-1017"
   ),
-  // The September snapshot, kept for the connections that already use it.
   openRouterModel(
     deepSeekModel({ displayName: "DeepSeek V4.1 Flash 0910", modelId: "deepseek-flash", vision: true }),
     "deepseek/deepseek-v4.1-flash"
@@ -643,6 +652,8 @@ const defaultProviderModelTemplates: ProviderModelTemplate[] = [
     deepSeekModel({ displayName: "DeepSeek V4 Pro 0813", modelId: "deepseek-v4-pro" }),
     "deepseek/deepseek-v4-pro-0813"
   ),
+  openRouterModel(anthropicClaude5Model("claude-opus-5-6", "Claude Opus 5.6"), "anthropic/claude-opus-5.6"),
+  openRouterModel(anthropicClaude5Model("claude-sonnet-5-6", "Claude Sonnet 5.6"), "anthropic/claude-sonnet-5.6"),
   openRouterModel(anthropicClaude5Model("claude-opus-5-5", "Claude Opus 5.5"), "anthropic/claude-opus-5.5"),
   openRouterModel(anthropicClaude5Model("claude-sonnet-5-5", "Claude Sonnet 5.5"), "anthropic/claude-sonnet-5.5"),
   openRouterModel(anthropicClaude5Model("claude-haiku-5-5", "Claude Haiku 5.5"), "anthropic/claude-haiku-5.5"),
@@ -1053,14 +1064,16 @@ export function parameterControlsForModel(input: {
  * request sends (operator decision 2026-11-26). DeepSeek V4.1 Flash with
  * reasoning off and GPT-6 Luna at `minimal` searched once with the verbatim
  * query in the 2026-11-26 probe; Claude Haiku 5.5, Qwen 3.7 Flash and Nova
- * Micro did not. The October DeepSeek snapshot follows the probed one, and
- * setup's own probe decides it. Any other OpenRouter model qualifies only by
+ * Micro did not. The October and December DeepSeek snapshots were not in that
+ * probe, and setup's own probe decides them; December leads, as the only one
+ * a new setup turns on. Any other OpenRouter model qualifies only by
  * that probe and sends its lowest supported effort.
  */
 export const OPENROUTER_WEB_SEARCH_TECHNICAL_MODELS: readonly Readonly<{
   reasoningEffort: "minimal" | "none";
   upstreamModelId: string;
 }>[] = Object.freeze([
+  Object.freeze({ reasoningEffort: "none" as const, upstreamModelId: "deepseek/deepseek-v4.1-flash-1214" }),
   Object.freeze({ reasoningEffort: "none" as const, upstreamModelId: "deepseek/deepseek-v4.1-flash" }),
   Object.freeze({ reasoningEffort: "none" as const, upstreamModelId: "deepseek/deepseek-v4.1-flash-1017" }),
   Object.freeze({ reasoningEffort: "minimal" as const, upstreamModelId: "openai/gpt-6-luna" })

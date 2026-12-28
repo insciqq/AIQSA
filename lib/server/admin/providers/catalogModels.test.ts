@@ -63,7 +63,7 @@ describe("installed provider catalog suggestions", () => {
     expect(codexSuggested).not.toContain("codex-lb:gpt-5.6-terra");
   });
 
-  it("suggests DeepSeek V4.1 Flash 1017 beside an installed September Flash on OpenRouter", () => {
+  it("suggests DeepSeek V4.1 Flash 1214 beside an installed September Flash on OpenRouter", () => {
     const [september] = adminProviderQuickSetupPolicy("openrouter").candidates.filter(({ templateKey }) =>
       templateKey === "openrouter:deepseek/deepseek-v4.1-flash");
     expect(september).toMatchObject({ displayName: "DeepSeek V4.1 Flash 0910", legacy: true });
@@ -71,7 +71,7 @@ describe("installed provider catalog suggestions", () => {
       activeConfig: adminProviderModelConfiguration(september!.configuration), draftConfig: adminProviderModelConfiguration(september!.configuration) });
     const connection = fixtureConnection({ displayName: "OpenRouter", family: "openrouter", id: "openrouter", models: [installed] });
     const suggested = providerCatalogUpdates(connection, []).available;
-    expect(suggested).toContainEqual(expect.objectContaining({ displayName: "DeepSeek V4.1 Flash", upstreamModelId: "deepseek/deepseek-v4.1-flash-1017" }));
+    expect(suggested).toContainEqual(expect.objectContaining({ displayName: "DeepSeek V4.1 Flash", upstreamModelId: "deepseek/deepseek-v4.1-flash-1214" }));
     expect(suggested.map(({ upstreamModelId }) => upstreamModelId)).not.toContain("deepseek/deepseek-v4.1-flash");
   });
 

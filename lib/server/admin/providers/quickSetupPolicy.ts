@@ -19,7 +19,7 @@ import {
 } from "../../providers/providerConfiguration";
 import { supportsPdfInputAdapter } from "../../providers/pdfInputEvidence";
 
-export const ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION = 17;
+export const ADMIN_PROVIDER_QUICK_SETUP_POLICY_VERSION = 18;
 
 type QuickSetupCandidateDefinition = Readonly<{
   candidateId: string;
@@ -62,6 +62,16 @@ const candidateDefinitions: Readonly<Record<
       candidateId: "p9-a5",
       recommended: true,
       templateKey: "anthropic:claude-opus-5-5"
+    }),
+    Object.freeze({
+      candidateId: "p18-a9",
+      recommended: false,
+      templateKey: "anthropic:claude-opus-5-6"
+    }),
+    Object.freeze({
+      candidateId: "p18-a10",
+      recommended: false,
+      templateKey: "anthropic:claude-sonnet-5-6"
     }),
     Object.freeze({
       candidateId: "p10-a6",
@@ -131,11 +141,6 @@ const candidateDefinitions: Readonly<Record<
       templateKey: "gemini:gemini-4-carbon"
     }),
     Object.freeze({
-      candidateId: "p10-g6",
-      recommended: false,
-      templateKey: "gemini:gemini-4-argon"
-    }),
-    Object.freeze({
       candidateId: "p17-g10",
       recommended: false,
       templateKey: "gemini:gemini-helium"
@@ -149,6 +154,12 @@ const candidateDefinitions: Readonly<Record<
       candidateId: "p2-g3",
       recommended: false,
       templateKey: "gemini:gemini-3.5-flash-lite"
+    }),
+    Object.freeze({
+      candidateId: "p10-g6",
+      legacy: true,
+      recommended: false,
+      templateKey: "gemini:gemini-4-argon"
     }),
     Object.freeze({
       candidateId: "p7-g5",
@@ -242,6 +253,16 @@ const candidateDefinitions: Readonly<Record<
       templateKey: "openrouter:anthropic/claude-opus-5.5"
     }),
     Object.freeze({
+      candidateId: "p18-r27",
+      recommended: false,
+      templateKey: "openrouter:anthropic/claude-opus-5.6"
+    }),
+    Object.freeze({
+      candidateId: "p18-r28",
+      recommended: false,
+      templateKey: "openrouter:anthropic/claude-sonnet-5.6"
+    }),
+    Object.freeze({
       candidateId: "p10-r12",
       recommended: false,
       templateKey: "openrouter:anthropic/claude-sonnet-5.5"
@@ -292,11 +313,6 @@ const candidateDefinitions: Readonly<Record<
       templateKey: "openrouter:google/gemini-4-carbon"
     }),
     Object.freeze({
-      candidateId: "p10-r16",
-      recommended: false,
-      templateKey: "openrouter:google/gemini-4-argon"
-    }),
-    Object.freeze({
       candidateId: "p17-r26",
       recommended: false,
       templateKey: "openrouter:google/gemini-helium"
@@ -337,9 +353,9 @@ const candidateDefinitions: Readonly<Record<
       templateKey: "openrouter:deepseek/deepseek-v4-pro-0813"
     }),
     Object.freeze({
-      candidateId: "p11-r17",
+      candidateId: "p18-r29",
       recommended: false,
-      templateKey: "openrouter:deepseek/deepseek-v4.1-flash-1017"
+      templateKey: "openrouter:deepseek/deepseek-v4.1-flash-1214"
     }),
     Object.freeze({
       candidateId: "p13-r22",
@@ -361,6 +377,18 @@ const candidateDefinitions: Readonly<Record<
       legacy: true,
       recommended: false,
       templateKey: "openrouter:anthropic/claude-opus-5"
+    }),
+    Object.freeze({
+      candidateId: "p11-r17",
+      legacy: true,
+      recommended: false,
+      templateKey: "openrouter:deepseek/deepseek-v4.1-flash-1017"
+    }),
+    Object.freeze({
+      candidateId: "p10-r16",
+      legacy: true,
+      recommended: false,
+      templateKey: "openrouter:google/gemini-4-argon"
     }),
     Object.freeze({
       candidateId: "p8-r6",

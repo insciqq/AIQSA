@@ -23,7 +23,8 @@ const noSearch: CatalogSearchAvailability = { engine: null, entitled: false, inA
 describe("catalog capability matrix", () => {
   it.each([
     ["deepseek", "deepseek-flash", "deepseek_responses_native", "DeepSeek V4.1 Flash"],
-    ["openrouter", "deepseek/deepseek-v4.1-flash-1017", "openrouter_chat_completions", "DeepSeek V4.1 Flash"],
+    ["openrouter", "deepseek/deepseek-v4.1-flash-1214", "openrouter_chat_completions", "DeepSeek V4.1 Flash"],
+    ["openrouter", "deepseek/deepseek-v4.1-flash-1017", "openrouter_chat_completions", "DeepSeek V4.1 Flash 1017"],
     ["openrouter", "deepseek/deepseek-v4.1-flash", "openrouter_chat_completions", "DeepSeek V4.1 Flash 0910"]
   ])("offers V4.1 Flash with vision through the %s adapter (%s)", (provider, modelId, adapterKind, displayName) => {
     const model = defaultProviderModels.find((entry) => entry.provider === provider && entry.modelId === modelId)!;
@@ -273,6 +274,8 @@ describe("catalog capability matrix", () => {
     expect(claudeModels.map(({ modelId }) => modelId)).toEqual([
       "claude-fable-5-2",
       "claude-fable-5-1",
+      "claude-opus-5-6",
+      "claude-sonnet-5-6",
       "claude-opus-5-5",
       "claude-sonnet-5-5",
       "claude-haiku-5-5",
@@ -371,6 +374,7 @@ describe("catalog capability matrix", () => {
   );
 
   it.each([
+    ["claude-opus-5-6", false], ["claude-sonnet-5-6", false], ["anthropic/claude-opus-5.6", false], ["anthropic/claude-sonnet-5.6", false],
     ["claude-sonnet-5-5", false], ["claude-haiku-5-5", undefined], ["claude-fable-5-2", false],
     ["anthropic/claude-sonnet-5.5", false], ["anthropic/claude-haiku-5.5", undefined], ["anthropic/claude-fable-5.2", false]
   ] as const)("declares forced tool choice for %s as the API documents it", (modelId, forced) => {
