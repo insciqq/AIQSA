@@ -12,16 +12,9 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDisposableStatefulDatabaseUrl } from "../../../scripts/stateful-test-target";
-import { GEMINI_HELIUM_PRICES_MIGRATION, geminiHeliumPricesFixtureSql, geminiHeliumPricesProofSql } from "./gemini-helium-prices-adoption";
-import { MODEL_PRICES_DECEMBER_MIGRATION, modelPricesDecemberFixtureSql, modelPricesDecemberProofSql } from "./model-prices-december-adoption";
-import { GPT_6_1_TERRA_PRICES_MIGRATION, gpt61TerraPricesFixtureSql, gpt61TerraPricesProofSql } from "./gpt-6-1-terra-prices-adoption";
-import { GPT_6_3_ASTRA_PRICES_MIGRATION, gpt63AstraPricesFixtureSql, gpt63AstraPricesProofSql } from "./gpt-6-3-astra-prices-adoption";
 import {
-  SEARCH_SINGLE_ENGINE_MIGRATION, SEARCH_SINGLE_ENGINE_SHAPES, searchSingleEngineFixtureSql, searchSingleEngineProofSql
-} from "./search-single-engine-adoption";
-import {
-  SEARCH_SONAR_RETIRED_MIGRATION, SEARCH_SONAR_RETIRED_SHAPES, searchSonarRetiredFixtureSql, searchSonarRetiredProofSql
-} from "./search-sonar-retired-adoption";
+  MODEL_PRICES_DECEMBER_MIGRATION, modelPricesDecemberFixtureSql, modelPricesDecemberProofSql
+} from "./model-prices-december-adoption";
 
 const BASELINE = "20260815000000_baseline";
 const BASELINE_SHA256 = "71c210d018bf2c56c4003a0a74f5c84dfdea939336c889b04b786444461f5b33";
@@ -586,35 +579,6 @@ function runForwardAdoptionProof(
 
 /** Adoption proofs of migrations no release has shipped yet; delete each once both installations run its release. */
 function runUnreleasedAdoptionProofs(database: string, migrations: readonly string[]): void {
-  // GPT-6.1 Terra's tariff reaches the catalog-priced rows of its identities, codex-lb ones at the OpenAI price, while
-  // administrator prices, unknown ones included, other identities and image rows stay as they were.
-  runForwardAdoptionProof(database, migrations, GPT_6_1_TERRA_PRICES_MIGRATION,
-    gpt61TerraPricesFixtureSql, gpt61TerraPricesProofSql, gpt61TerraPricesProofSql);
-  // One Search engine: on each installation shape the organization default's first live source with a client route
-  // becomes the engine and the next the backup (none lets the default order pick), the in-answer switch is on, and
-  // personal plans, grants, sources, Assistants and chat overrides stay exactly as stored for both releases to read.
-  // Its proof digests the sources, whose Sonar rows the next migration archives, so it ends before that.
-  for (const shape of SEARCH_SINGLE_ENGINE_SHAPES) {
-    runForwardAdoptionProof(database, migrations, SEARCH_SINGLE_ENGINE_MIGRATION,
-      searchSingleEngineFixtureSql(shape), searchSingleEngineProofSql(shape), searchSingleEngineProofSql(shape),
-      SEARCH_SONAR_RETIRED_MIGRATION);
-  }
-  // Perplexity Sonar goes: an engine or backup naming it moves to OpenRouter's Perplexity web search on its own
-  // connection when that is live, else to Automatic, never leaving the backup equal to the engine; a policy that names
-  // no Sonar stays as it is; the Sonar sources and routes are archived and off; and plans, grants, revisions, other
-  // sources, Assistants and chat overrides stay exactly as stored.
-  for (const shape of SEARCH_SONAR_RETIRED_SHAPES) {
-    runForwardAdoptionProof(database, migrations, SEARCH_SONAR_RETIRED_MIGRATION,
-      searchSonarRetiredFixtureSql(shape), searchSonarRetiredProofSql(shape), searchSonarRetiredProofSql(shape));
-  }
-  // GPT-6.3 Astra's tariff reaches the catalog-priced rows of its identities, codex-lb ones at the OpenAI price, while
-  // administrator prices, unknown ones included, other identities and image rows stay as they were.
-  runForwardAdoptionProof(database, migrations, GPT_6_3_ASTRA_PRICES_MIGRATION,
-    gpt63AstraPricesFixtureSql, gpt63AstraPricesProofSql, gpt63AstraPricesProofSql);
-  // Gemini Helium's tariff reaches the catalog-priced rows of its identities, while administrator prices, unknown ones
-  // included, Hydrogen and image rows stay as they were.
-  runForwardAdoptionProof(database, migrations, GEMINI_HELIUM_PRICES_MIGRATION,
-    geminiHeliumPricesFixtureSql, geminiHeliumPricesProofSql, geminiHeliumPricesProofSql);
   // The December 2026 tariffs reach the catalog-priced rows of new and corrected identities, codex-lb ones at the OpenAI
   // price, while administrator prices, Helium and image rows stay as they were.
   runForwardAdoptionProof(database, migrations, MODEL_PRICES_DECEMBER_MIGRATION,
@@ -636,7 +600,7 @@ function main(database: string, shadowDatabase: string): void {
   runSeedProof(database);
 
   process.stdout.write(
-    `AIQSA migration smoke ok: baseline_sha256=${BASELINE_SHA256} schema_datamodel_diff_sha256=${EXPECTED_SCHEMA_DATAMODEL_DIFF_SHA256} migrations=${migrations.length}: ordered and repeated deploy, status, reviewed SQL-only schema delta, unreleased adoptions (${GPT_6_1_TERRA_PRICES_MIGRATION}, ${SEARCH_SINGLE_ENGINE_MIGRATION} on ${SEARCH_SINGLE_ENGINE_SHAPES.length} installations, ${SEARCH_SONAR_RETIRED_MIGRATION} on ${SEARCH_SONAR_RETIRED_SHAPES.length} installations, ${GPT_6_3_ASTRA_PRICES_MIGRATION}, ${GEMINI_HELIUM_PRICES_MIGRATION}, ${MODEL_PRICES_DECEMBER_MIGRATION}), fresh/adopted bootstrap, seed and integrity.\n`,
+    `AIQSA migration smoke ok: baseline_sha256=${BASELINE_SHA256} schema_datamodel_diff_sha256=${EXPECTED_SCHEMA_DATAMODEL_DIFF_SHA256} migrations=${migrations.length}: ordered and repeated deploy, status, reviewed SQL-only schema delta, unreleased adoptions (${MODEL_PRICES_DECEMBER_MIGRATION}), fresh/adopted bootstrap, seed and integrity.\n`,
   );
 }
 
